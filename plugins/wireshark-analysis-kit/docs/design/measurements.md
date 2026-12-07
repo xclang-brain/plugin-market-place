@@ -641,6 +641,17 @@ tshark -n -r detail.pcap -2 -Y "frame.number in {8}" -O http -x
 - 1つ目の条件は、`"` が1つでも失われると、tshark が断る。条件がそのまま届いたかを確かめるテストに、使える。
 - 最後の条件は、`"` が失われても、同じ結果になる。テストには、使えない。
 
+1つ目の条件の `contains` を、`==` に変えたとき（動かし方は、上と同じ。テストは、こちらの条件を使う。設計書の 9.5）：
+
+| 条件 | 終了コード | 結果 |
+| --- | --- | --- |
+| `http.request.uri == "/status?n=01"` | 0 | 標準出力は `4` の1行 |
+| `http.request.uri == /status?n=01`（`"` が2つともない） | 4 | `tshark: "/" was unexpected in this context.` |
+| `http.request.uri == /status?n=01"`（前の `"` がない） | 4 | 同じ |
+| `http.request.uri == "/status?n=01`（後ろの `"` がない） | 4 | `tshark: The final quote was missing from a quoted string.` |
+
+- `==` の条件でも、`"` が1つでも失われると、tshark が断る。
+
 `"` が失われても、tshark が断らないとき（`-n -r tests/captures/toyp.pcap -2 -Y <条件> -T fields -e frame.number`。`toyp.pcap` の9番の中身は、`5450090006dead` である）：
 
 | 条件 | 終了コード | 結果 |
@@ -657,6 +668,7 @@ tshark -n -r tests/captures/tcp_normal.pcap -2 -Y 'http.request.uri contains \"/
 ```
 
 - 終了コードは 4。標準エラー出力は、`tshark: "\" was unexpected in this context.` と、場所を示す2行だった。
+- 条件を `http.request.uri == \"/status?n=01\"` に変えても、終了コードは 4 で、メッセージの1行目は同じだった。
 - bash から、試作を `list tests/captures/tcp_normal.pcap --filter 'http.request.uri contains \"/status\"'` の形で動かした。F13（終了コード 2）になった。`tshark.args` の条件には、`\` が付いたままだった。
 
 ## M8 Decode As（`-d`）
@@ -907,9 +919,9 @@ uv run --project ../skillP ../skillP/scripts/wireshark_analysis.py check
 
 シェルからの動かし方：
 
-- bash で、設計書の 9.5 の形のファイル（`'P' 'S' list 'C' --filter 'http.request.uri contains "/status?n=01"' --columns tcp.stream tcp.len --limit 3` の1行）を作り、`bash run.sh` で動かした。`total` 1、`returned` 1、フレーム番号は 4、`columns` の最後の2つは `tcp.stream` と `tcp.len` で、`message` を JSON として読むと、「条件に合うパケットの一覧です。」に戻った。`tshark.args` の中の、`-Y` のすぐ後ろの値は、`http.request.uri contains "/status?n=01"` で、書いたとおりだった。
+- bash で、設計書の 9.5 の形のファイル（`'P' 'S' list 'C' --filter 'http.request.uri == "/status?n=01"' --columns tcp.stream tcp.len --limit 3` の1行）を作り、`bash run.sh` で動かした。`total` 1、`returned` 1、フレーム番号は 4、`columns` の最後の2つは `tcp.stream` と `tcp.len` で、`message` を JSON として読むと、「条件に合うパケットの一覧です。」に戻った。`tshark.args` の中の、`-Y` のすぐ後ろの値は、`http.request.uri == "/status?n=01"` で、書いたとおりだった。条件の `==` を `contains` に変えた形でも、同じ結果だった。
 - bash から、設計書の 7.1 の例の形（`--filter 'http.request.uri contains "/status"'`）で動かした。`total` は 40 で、`tshark.args` の条件は、`http.request.uri contains "/status"` のままだった。
-- bash から、古い PowerShell のための書き方（`\"`）で動かすと、F13 になった（M7）。
+- bash から、古い PowerShell のための書き方（`\"`）で動かすと、F13 になった（M7）。9.5 の `==` の条件でも、F13 になった。
 - Windows のシェル（Windows PowerShell 5.1、PowerShell 7、Git Bash）からは、動かしていない。設計書の 9.5 の、PowerShell の2つのファイルも、動かしていない。
 
 引数の書き方：
@@ -967,17 +979,19 @@ uv run --project ../skillP ../skillP/scripts/wireshark_analysis.py check
 
 - 一覧の1行が 8,000 文字に入らないときを確かめた。`wide.pcap` は、長い日本語の値を持つ HTTP のヘッダーを入れたパケット1個のキャプチャである。`http.*` の列を 11 個足すと、7,348 文字で入った。13 個足すと、F17 になった（`returned` が 0 の成功には、ならない）。
 
-設計書の 9.4 の、引数の並びの表にある4つの形も、そのまま tshark に渡して確かめた。
+設計書の 9.4 の、引数の並びの表にある形のうち、次の6つも、そのまま tshark に渡して確かめた。
 
 ```text
 tshark -n -r tests/captures/tcp_normal.pcap -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
 tshark -n -r tests/captures/tcp_normal.pcap -d tcp.port==12345,mqtt -X lua_script:tests/captures/toyp.lua -2 -Y "tcp.port == 80" -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info -e tcp.stream
 tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4,15}" -V
 tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4}" -O tcp,http -x
+tshark -n -r tests/captures/tcp_normal.pcap -d tcp.port==12345,mqtt -X lua_script:tests/captures/toyp.lua -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
+tshark -n -r tests/captures/tcp_normal.pcap -d tcp.port==12345,mqtt -X lua_script:tests/captures/toyp.lua -2 -Y "frame.number in {4}" -V
 ```
 
-- 4つとも、終了コードは 0。標準エラー出力は空。
-- 1つ目は、統計の 2,280 文字。2つ目は、126 行（1行目は `1	0.000000000	10.0.0.2	10.0.0.1	TCP	62	49152 → 80 [SYN] …`）。3つ目は、4番と 15番の2つのフレームで、8,485 文字。4つ目は、4番のフレームで、3,117 文字。
+- 6つとも、終了コードは 0。標準エラー出力は空。
+- 1つ目は、統計の 2,280 文字。2つ目は、126 行（1行目は `1	0.000000000	10.0.0.2	10.0.0.1	TCP	62	49152 → 80 [SYN] …`）。3つ目は、4番と 15番の2つのフレームで、8,485 文字。4つ目は、4番のフレームで、3,117 文字。5つ目は、1つ目と同じ 2,280 文字。6つ目は、4番のフレームで、4,555 文字。
 
 ## M15 テストの書き方の確かめ
 
@@ -1081,7 +1095,7 @@ Python 3.13.18 の標準ライブラリのソースコード（`shutil.py` の `
 | Windows での、Lua ディセクタの読み込み（CI のユーザーは、管理者の権限を持つ。読み込まれるか） | CI の最初の実行 | `test_lua_dissector`、`test_broken_lua_is_an_error`。読み込まれなければ、テストが落ちる。そのときは、設計書の 12章の3番と合わせて、仕様書の扱いを利用者に相談する |
 | Windows で、tshark が、利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）。存在しない `WIRESHARK_CONFIG_DIR` で、読み込まれなくなるか | CI の最初の実行 | `test_personal_lua_is_not_loaded`（先に、置いた Lua が効くことを確かめる。場所が違えば、ここで落ちる。その後で、スクリプトの結果が変わらないことを確かめる）。読み込まれてしまうなら、止め方を実測で決めて、設計書の 3.7 と 5.2 に足す |
 | Windows での、時間切れのときに tshark が止まるか | CI の最初の実行 | `test_time_limit`（実物を時間切れにする） |
-| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す |
+| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。Git Bash が、`==` のすぐ後ろの、`/` で始まる値（`"/status?n=01"`）を書き換えないか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す。Git Bash が値を書き換えていたら、Git Bash の書き方の先頭に `MSYS_NO_PATHCONV=1` を付ける（設計書の 7.1） |
 | CI の Windows のマシンの、PowerShell 7 の版（7.3 以上か） | CI の最初の実行 | CI の記録で、版を見る。ここに記録する。7.3 より古ければ、設計書の 7.1 の表のとおり、`\"` の書き方のファイルを使うように、テストを直す |
 | Windows に、editcap が tshark と同じフォルダに入るか | CI の最初の実行 | `test_detail_returns_layers`（editcap で、コメントを付けたキャプチャを作る） |
 | tshark の新しい版での動き（4.4、4.6。版の表示、`_ws.col.*` の名前、統計の形と出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数） | CI の最初の実行（Windows に入る版）。その版を、ここに記録する | 全部のテスト。落ちたテストが、版の違いを示す。統計の出る順は、`test_overview_facts` と `test_overview_warnings` で分かる（順が変わって、表が空になれば、落ちる） |

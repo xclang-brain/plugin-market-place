@@ -4,7 +4,9 @@
 確かめることは、設計書（docs/design/design.md）の 9.4 の表にある。
 
 動かし方（プラグインのフォルダで）：
-  python3 -m unittest discover -s tests/docs -v
+  python3 -B -m unittest discover -s tests/docs -v
+
+-B は、プラグインのフォルダに __pycache__ を作らせないために付ける。
 """
 import json
 import re
@@ -23,7 +25,7 @@ TRACE = "## 10. 要件の追跡"
 # plugin.json に書く項目（設計書の 8.1）
 MANIFEST_ITEMS = ["$schema", "name", "version", "description", "author", "repository", "license", "keywords"]
 # プラグインに置かないものの名前（フック、エージェント、設定、MCP サーバー）
-NOT_ALLOWED = ["hooks", "agents", "settings.json", ".mcp.json", "mcp.json"]
+NOT_ALLOWED = ["hooks", "agents", "settings.json", "settings.local.json", ".mcp.json", "mcp.json"]
 
 
 def sections(text):

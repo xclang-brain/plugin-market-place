@@ -4,7 +4,9 @@
 探す言葉は、設計書の 7.6 の表にある。
 
 動かし方（スキルのフォルダで）：
-  python3 -m unittest discover -s tests -v
+  python3 -B -m unittest discover -s tests -v
+
+-B は、スキルのフォルダに __pycache__ を作らせないために付ける。
 """
 import json
 import re

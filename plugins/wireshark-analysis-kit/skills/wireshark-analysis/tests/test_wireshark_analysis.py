@@ -5,15 +5,17 @@
 テストが頼るスクリプトの作り（main、subprocess.run、shutil.which、TSHARK_PLACES、TIME_LIMIT）は、設計書の 9.1 にある。
 
 動かし方（スキルのフォルダで）：
-  python3 -m unittest discover -s tests -v
+  python3 -B -m unittest discover -s tests -v
 
+-B は、スキルのフォルダに __pycache__ を作らせないために付ける。
 tshark（4.2 以上）と uv が要る。ないときは、テストは失敗する。飛ばさない。
 実物の tshark に、合成のキャプチャ（tests/captures）を読ませて、正解と比べる。
 実物では起こしにくいこと（古い版、時間切れなど）だけは、tshark を偽物に差し替えて確かめる。
 
 Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない。
-このときだけ、実物の tshark に Lua を読ませるテスト3つを飛ばす。
-root の環境では、unshare -U python3 -m unittest discover -s tests -v として動かすと、飛ばされない。
+このときだけ、実物の tshark に Lua を読ませるところを飛ばす。
+test_lua_dissector と test_personal_lua_is_not_loaded は全部を、test_broken_lua_is_an_error は一部を飛ばす。
+root の環境では、unshare -U python3 -B -m unittest discover -s tests -v として動かすと、飛ばされない。
 
 Windows で、PC にないシェルがあるときは、test_runs_from_the_shell が、そのシェルの分を「飛ばした」と記録する。
 """
@@ -59,19 +61,20 @@ HEX_LINE = re.compile(r"(?m)^[0-9a-f]{4,}  [0-9a-f]{2}( |$)")
 
 # root かどうかを見分けられるのは、os.getuid がある OS（Linux など）だけ。Windows には os.getuid がないので、飛ばさない
 AS_ROOT = hasattr(os, "getuid") and (os.getuid() == 0 or os.getgid() == 0)
-skip_as_root = unittest.skipIf(
-    AS_ROOT, "root のユーザーか root のグループで動かしているので、飛ばしました。"
-             "root では、tshark が Lua ディセクタを読み込みません。"
-             "root でないユーザーで動かすか、コマンドの前に unshare -U を付けて動かしてください")
+SKIPPED_AS_ROOT = ("root のユーザーか root のグループで動かしているので、飛ばしました。"
+                   "root では、tshark が Lua ディセクタを読み込みません。"
+                   "root でないユーザーで動かすか、コマンドの前に unshare -U を付けて動かしてください")
+skip_as_root = unittest.skipIf(AS_ROOT, SKIPPED_AS_ROOT)
 
 # 失敗の形。設計書の 3.9 の表から、このテストで使う番号を写した。
 # 番号：(終了コード, 結果に tshark があるか, 結果に tshark_message があるか)
 # F16 は、tshark を見つけた後に起きたときの形である
 FAILURES = {
     "F1": (2, False, False), "F2": (2, False, False), "F3": (2, False, False), "F4": (2, False, False),
-    "F6": (2, True, False), "F7": (2, True, False), "F8": (1, True, False), "F9": (2, True, True),
-    "F10": (2, True, True), "F11": (2, True, True), "F12": (2, True, True), "F13": (2, True, True),
-    "F15": (2, True, False), "F16": (1, True, False), "F17": (2, False, False),
+    "F5": (1, True, True), "F6": (2, True, False), "F7": (2, True, False), "F8": (1, True, False),
+    "F9": (2, True, True), "F10": (2, True, True), "F11": (2, True, True), "F12": (2, True, True),
+    "F13": (2, True, True), "F14": (1, True, True), "F15": (2, True, False), "F16": (1, True, False),
+    "F17": (2, False, False),
 }
 
 
@@ -363,7 +366,8 @@ class CommonTest(unittest.TestCase):
 
     def test_runs_from_the_shell(self):
         """REQ-015：シェルから動かしても、条件がそのまま届き、結果の文字が化けない。"""
-        condition = 'http.request.uri contains "/status?n=01"'
+        # 条件は、== のすぐ後ろに、/ で始まる値を持つ。Git Bash がこういう値を書き換えるなら、ここで分かる
+        condition = 'http.request.uri == "/status?n=01"'
         # ファイルに書く1行（設計書の 9.5）。場所と条件は、'…' で囲む
         form = "'%s' '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
         places = (sys.executable, SCRIPT, NORMAL)
@@ -412,14 +416,17 @@ class CommonTest(unittest.TestCase):
                      ["list", os.path.join(CAPTURES, "none.pcap")],
                      ["list"]):
             self.assertEqual(run(*args)[0], 2, args)
-        # それ以外の失敗（偽の tshark で起こす）：時間切れ、思わぬ終了コード、版を読めない。
-        # 版は、出力の1行目から読む（設計書の 3.6）。3つ目の偽物は、版を2行目に書く。これは、読めたことにしない
-        for patch, calls in (fake_tshark(error=subprocess.TimeoutExpired("tshark", 90)),
-                             fake_tshark(returncode=99, stderr="boom\n"),
-                             fake_tshark(version="no version here\n" + VERSION)):
+        # それ以外の失敗（偽の tshark で起こす）：時間切れ（F8）、思わぬ終了コード（F14）、版を読めない（F5）。
+        # 版は、出力の1行目から読む（設計書の 3.6）。3つ目の偽物は、版を2行目に書く。これは、読めたことにしない。
+        # 終了コードが 1 であることと、結果の形（設計書の 3.9）は、failure が確かめる
+        results = {}
+        for number, (patch, calls) in (("F8", fake_tshark(error=subprocess.TimeoutExpired("tshark", 90))),
+                                       ("F14", fake_tshark(returncode=99, stderr="boom\n")),
+                                       ("F5", fake_tshark(version="no version here\n" + VERSION))):
             with patch:
-                code, result = run_main("list", NORMAL)[:2]  # 標準出力が1行の JSON であることは、run_main が確かめる
-            self.assertEqual(code, 1, result)
+                results[number] = failure(number, run_main("list", NORMAL))
+        self.assertIn("boom", results["F14"]["tshark_message"])
+        self.assertIsNone(results["F5"]["tshark"]["version"])
         # 思わぬ誤り（文が 5,000 文字の RuntimeError）。
         # 標準エラー出力に、Python の誤りの記録の、最後の 2,000 文字までが出る
         patch, calls = fake_tshark(error=RuntimeError("x" * 5000))
@@ -708,6 +715,17 @@ class OverviewTest(unittest.TestCase):
         self.assertTrue(result["truncated"])
         self.assertEqual(len(result["protocols"]) + result["protocols_omitted"], 300)
         self.assertEqual(result["protocols"][0]["name"], "eth")  # 省くのは、後ろの行から。先頭の行は残る
+        # 偽の tshark が、文の違う警告を 100 件返す（kind-aa、kind-ab、…、kind-jj）。警告も、後ろから省く
+        words = ["kind-%s%s " % (a, b) + "x" * 80 for a in "abcdefghij" for b in "abcdefghij"]
+        patch, calls = fake_tshark(stdout="\n".join(
+            ["", "Warns (100)", "=============", "   Frequency      Group           Protocol  Summary"]
+            + ["           1  Malformed               TOYP  " + word for word in words] + [""]))
+        with patch:
+            code, result, err, line = run_main("overview", NORMAL)
+        self.assertEqual(code, 0, result)
+        self.assertLessEqual(len(line), 4000)
+        self.assertEqual(len(result["warnings"]) + result["warnings_omitted"], 100)
+        self.assertIn("kind-aa", result["warnings"][0]["summary"])  # 先頭の警告は残る
         # 引数だけで、4,000 文字を超える。内訳、組、警告を全部省いても収まらないので、失敗（F17）になる。
         # 概観では、ここでも上限は 4,000 文字である
         code, result, err, line = run("overview", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 150)
@@ -753,6 +771,10 @@ class ListTest(unittest.TestCase):
         self.assertEqual(frame_numbers(CONNECT_FAIL, "--filter", "tcp.flags.reset == 1"), [6])
         self.assertEqual(frame_numbers(RETX, "--filter", "tcp.analysis.retransmission"), [5])
         self.assertEqual(frame_numbers(RETX, "--filter", "tcp.flags.reset == 1"), [7])
+        # セルは、tshark が出したとおりに返す。前後の空白を、取り除かない（偽の tshark が、空白で囲んだ info を返す）
+        patch, calls = fake_tshark(stdout="1\t0.000000000\t10.0.0.2\t10.0.0.1\tTCP\t60\t info \n")
+        with patch:
+            self.assertEqual(success(run_main("list", NORMAL))["rows"][0][6], " info ")
 
     def test_list_extra_columns(self):
         """REQ-302：列は、フィールドの名前で足せる。決まった列と重なるフィールドは、足さない。"""
@@ -760,6 +782,10 @@ class ListTest(unittest.TestCase):
         self.assertEqual(result["columns"][7:], ["tcp.stream", "tcp.len"])
         # 1〜4番は1つ目の接続、5〜6番は2つ目の接続。どのパケットにも、データはない
         self.assertEqual([row[7:] for row in result["rows"]], [["0", "0"]] * 4 + [["1", "0"]] * 2)
+        # 値のないセルは、空の文字列で返る。行の最後のセルでも、同じである。
+        # 1〜3番は HTTP のパケットではないので、http.response_in の値がない
+        result = success(run("list", NORMAL, "--columns", "http.response_in", "--limit", "3"))
+        self.assertEqual([[row[0], row[7]] for row in result["rows"]], [[1, ""], [2, ""], [3, ""]])
         # 決まった列と同じもの、2回目のもの、_ws.col. で始まるものは、足さない。足すと、決まった列の値が空になる
         result = success(run("list", RETX, "--columns", "frame.len", "tcp.len", "tcp.len", "_ws.col.Info"))
         self.assertEqual(result["columns"][7:], ["tcp.len"])
@@ -830,6 +856,12 @@ class ListTest(unittest.TestCase):
             self.assertRegex(value, r"^.{120}\.\.\.\[cut \d+ chars\]$")
         self.assertTrue(uri.endswith("...[cut 31 chars]"), uri)
         self.assertEqual(len(uri), 137)
+        # 送信元、宛先、プロトコルも、文字列の値である。偽の tshark が、どれも 150 文字の行を返すと、同じ形で切る
+        cells = ["1", "0.000000000", "s" * 150, "d" * 150, "p" * 150, "60", "info"]
+        patch, calls = fake_tshark(stdout="\t".join(cells) + "\n")
+        with patch:
+            row = success(run_main("list", NORMAL))["rows"][0]
+        self.assertEqual(row[2:5], [letter * 120 + "...[cut 30 chars]" for letter in "sdp"])
 
     def test_bad_filter_and_field_are_errors(self):
         """REQ-307：条件の誤りと、tshark にないフィールドの名前は、失敗として返す。「0件」にしない。"""
@@ -999,13 +1031,17 @@ class ProprietaryProtocolTest(unittest.TestCase):
         self.assertEqual([values_after("-X", cmd) for cmd, options in calls],
                          [[], ["lua_script:" + TOYP_LUA, "lua_script:" + garbage]])
 
-    @skip_as_root
     def test_broken_lua_is_an_error(self):
         """REQ-514：tshark が Lua ディセクタを読めないときは、tshark のメッセージを添えて、失敗にする。"""
         with tempfile.TemporaryDirectory() as tmp:
-            broken = write_file(tmp, "broken.lua", b"local x = (\n")
-            result = failure("F9", run("list", TOYP, "--lua", broken))
-            self.assertIn("Lua", result["tshark_message"])
+            # 実物の tshark に、書き方の誤った Lua を読ませる。root では読み込まれないので、ここだけを飛ばす。
+            # 黙って外さずに、飛ばしたと記録する
+            with self.subTest("実物の tshark に、書き方の誤った Lua を読ませる"):
+                if AS_ROOT:
+                    self.skipTest(SKIPPED_AS_ROOT)
+                broken = write_file(tmp, "broken.lua", b"local x = (\n")
+                result = failure("F9", run("list", TOYP, "--lua", broken))
+                self.assertIn("Lua", result["tshark_message"])
             # ないファイルと、フォルダは、スクリプトが先に見つける
             patch, calls = spy_tshark()
             with patch:
@@ -1020,6 +1056,15 @@ class ProprietaryProtocolTest(unittest.TestCase):
             patch, calls = fake_tshark(stderr=message)
             with patch:
                 success(run_main("list", TOYP, *args))
+        # 両方が当てはまれば、どの操作でも F9 になる。偽の tshark が、Lua の誤りのメッセージ（実測の記録の M9）を出す。
+        # 実物と同じように、終了コードは 0 にしておく。ここは、root でも確かめられる
+        lua_error = "tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>\n"
+        for args in (["list", TOYP], ["overview", TOYP], ["detail", TOYP, "--frames", "1"]):
+            with self.subTest(args=args):
+                patch, calls = fake_tshark(stderr=lua_error)
+                with patch:
+                    result = failure("F9", run_main(*args, "--lua", TOYP_LUA))
+                self.assertIn("'(' expected", result["tshark_message"])
 
 
 class SafetyTest(unittest.TestCase):
@@ -1036,6 +1081,8 @@ class SafetyTest(unittest.TestCase):
             self.assertIsInstance(cmd, list)
             self.assertFalse(options.get("shell"))
             self.assertEqual(options.get("stdin"), subprocess.DEVNULL)  # 標準入力は、つながない（設計書の 3.7）
+            # 出力は UTF-8 として読む。読めないバイトは、置き換えの文字にする（設計書の 3.7）
+            self.assertEqual((options.get("encoding"), options.get("errors")), ("utf-8", "replace"))
         self.assertIn(condition, calls[1][0])  # 条件は、1つの引数のまま渡る
         # 実物の tshark は、この条件を断る。シェルを通していれば、作業フォルダに x というファイルができる
         with tempfile.TemporaryDirectory() as tmp:
@@ -1050,6 +1097,10 @@ class SafetyTest(unittest.TestCase):
             (["overview", NORMAL],
              ["-n", "-r", NORMAL, "-2", "-q", "-z", "io,stat,0", "-z", "io,phs", "-z", "conv,ip", "-z", "conv,ipv6",
               "-z", "expert,note"]),
+            # --decode-as と --lua は、どの操作でも、-r のすぐ後ろ、-2 の前に入る（設計書の 3.7）
+            (["overview", NORMAL, "--decode-as", "tcp.port==12345,mqtt", "--lua", TOYP_LUA],
+             ["-n", "-r", NORMAL, "-d", "tcp.port==12345,mqtt", "-X", "lua_script:" + TOYP_LUA, "-2",
+              "-q", "-z", "io,stat,0", "-z", "io,phs", "-z", "conv,ip", "-z", "conv,ipv6", "-z", "expert,note"]),
             (["list", NORMAL, "--filter", "tcp.port == 80", "--columns", "tcp.stream",
               "--decode-as", "tcp.port==12345,mqtt", "--lua", TOYP_LUA],
              ["-n", "-r", NORMAL, "-d", "tcp.port==12345,mqtt", "-X", "lua_script:" + TOYP_LUA, "-2",
@@ -1061,6 +1112,9 @@ class SafetyTest(unittest.TestCase):
              ["-n", "-r", NORMAL, "-2", "-Y", "frame.number in {4,15}", "-V"]),
             (["detail", NORMAL, "--frames", "4", "--layers", "tcp", "http", "--hex"],
              ["-n", "-r", NORMAL, "-2", "-Y", "frame.number in {4}", "-O", "tcp,http", "-x"]),
+            (["detail", NORMAL, "--frames", "4", "--decode-as", "tcp.port==12345,mqtt", "--lua", TOYP_LUA],
+             ["-n", "-r", NORMAL, "-d", "tcp.port==12345,mqtt", "-X", "lua_script:" + TOYP_LUA, "-2",
+              "-Y", "frame.number in {4}", "-V"]),
         ]
         for args, wanted in cases:
             with self.subTest(args=args):
@@ -1101,8 +1155,14 @@ class SafetyTest(unittest.TestCase):
         result = success(run("detail", NORMAL, "--frames", "1", "2", "3", "4", "5", "--layers", "tcp"))
         self.assertTrue(result["truncated"])
         self.assertEqual(result["returned"] + len(result["omitted"]), 5)
-        # 引数だけで、8,000 文字を超える
+        # 全部の層を5個。後ろの2個以上が入らない。omitted は、番号の小さい順に並ぶ
+        result = success(run("detail", NORMAL, "--frames", "4", "5", "7", "8", "10"))
+        self.assertEqual(result["returned"] + len(result["omitted"]), 5)
+        self.assertGreaterEqual(len(result["omitted"]), 2)
+        self.assertEqual(result["omitted"], sorted(result["omitted"]))
+        # 引数だけで、8,000 文字を超える。一覧でも、詳細でも、失敗（F17）になる
         failure("F17", run("list", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 400))
+        failure("F17", run("detail", NORMAL, "--frames", "4", *["--decode-as", "tcp.port==12345,mqtt"] * 400))
         # 偽の tshark が、1行だけで 8,000 文字を超える行を返す。足した列 12 個に、「あ」を 120 文字ずつ。
         # 「あ」は、結果の JSON では \u3042 と書かれ、1文字が6文字になる（12 × 120 × 6 ＝ 8,640 文字）。
         # このとき、行を1つも返さない成功にはしない。失敗（F17）にする

@@ -182,6 +182,7 @@ detail   <キャプチャ> --frames 番号... [--layers 層...] [--hex]
 | `tshark_message` | tshark が出したメッセージの、先頭 500 文字（3.8）。tshark が失敗したときだけ入る |
 
 利用者は、`tshark` に `args` を渡せば、同じことを自分で確かめられる（REQ-608）。
+ただし、スクリプトは、tshark に渡す環境変数を2つ変えている（3.7）。これは、`args` には入らない。同じ結果を得るには、利用者も、環境変数 `WIRESHARK_CONFIG_DIR` と `HOME` に、存在しないフォルダを指定してから動かす。指定しないと、利用者の Wireshark の設定や Lua で、結果が変わることがある（README に書く。7.5）。
 
 この文書の例は、読みやすいように、改行を入れ、日本語をそのまま書いてある。実際の出力は1行で、日本語は `\uXXXX` の形である。
 
@@ -205,7 +206,7 @@ REQ-016 の3つの区別である。失敗の一覧は 3.9 にある。
 
 探す順は、次のとおり。先に見つかったものを使う。
 
-1. PATH（`shutil.which("tshark")`）。ただし、見つかったものが、今いるフォルダ（作業フォルダ）にあるときは、使わない。
+1. PATH（`shutil.which("tshark")`）。ただし、見つかったものが、今いるフォルダ（作業フォルダ）にあるときは、使わない。作業フォルダにあるかどうかは、実際の場所（`os.path.realpath`。シンボリックリンクをたどった後の場所）を比べて決める。比べるのは、見つかったものの入っているフォルダと、今いるフォルダである。
 2. OS ごとの決まった場所（REQ-102）。
 
 | OS | 決まった場所 |
@@ -216,7 +217,8 @@ REQ-016 の3つの区別である。失敗の一覧は 3.9 にある。
 見つかったら、`tshark --version` を動かす。出力の1行目を、正規表現 `TShark \(Wireshark\) (\d+)\.(\d+)\.(\d+)` で読む（M1）。
 
 - 4.2 より古いときは、キャプチャを読まずに、失敗にする（REQ-020）。
-- 読めないときは、失敗にする（終了コード 1）。
+- 読めないときは、失敗にする（F5、終了コード 1）。
+- `tshark --version` の終了コードは、見ない。標準出力の1行目から版を読めれば、先へ進む。
 
 見つからないときは、入れ方の案内を返す（REQ-103）。自動では入れない。案内の文は、次のとおり。
 
@@ -228,6 +230,7 @@ REQ-016 の3つの区別である。失敗の一覧は 3.9 にある。
 | 決めたこと | 理由 |
 | --- | --- |
 | 作業フォルダにある tshark は、使わない | Windows の `shutil.which` は、PATH より先に、今いるフォルダを探す（M18）。作業フォルダには、人から受け取ったキャプチャと一緒に、ほかのファイルが置かれることがある。そこに `tshark.exe` や `tshark.bat` があっても、動かさない（REQ-102 が言うのは、PATH と決まった場所だけである。憲章 第31条） |
+| PATH で初めに見つかった tshark が作業フォルダにあるときは、PATH の残りを探さない。決まった場所だけを見る。そこにもなければ、「見つからない」（F4）にする | `shutil.which` は、初めに見つかった1つだけを返す。PATH を自分でたどる仕組みは、作らない。PATH の後ろのほうに tshark があっても、使わない。「見つからない」と答えることになるが、作業フォルダのものを動かすよりは安全である |
 | 操作のたびに、`tshark --version` を動かす。版を覚えておく仕組みは作らない | 0.2 秒ほどで終わる（M1）。覚えておくには、ファイルが要る。ファイルは作らない（REQ-603） |
 | 決まった場所は、ふつうの入れ方で入る場所だけにする | ほかの場所に入れた人は、その場所を PATH に入れれば使える |
 | Windows では、`ProgramFiles` より先に、`ProgramW6432` を見る | Wireshark は、`C:\Program Files\Wireshark` に入る（REQ-102）。ところが、32 ビットの Python から見ると、`ProgramFiles` は `C:\Program Files (x86)` を指す。`ProgramW6432` は、32 ビットのプログラムから見ても、`C:\Program Files` を指す。探す場所は、1つのままである。これは Windows の決まりから決めたことで、ここでは動かしていない（計測の計画） |
@@ -543,6 +546,8 @@ tshark は、同じフィールドを2回渡されると、後ろの列にだけ
 
 値の中の改行、復帰、タブは、tshark が `\n`、`\r`、`\t` の2文字にして出す（M4）。だから、行やセルが、値の中で分かれることはない。1つのパケットに同じフィールドが複数あるときは、tshark が `,` でつないで、1つの値にする（M4）。
 
+セルは、tshark が出したとおりに返す。変えるのは、上の 5 のこと（数にすることと、長い値を切ること）だけである。前後の空白は、取り除かない。値のないセルは、空の文字列になる。行の最後のセルでも、同じである。だから、行をタブで分ける前に、行の前後の空白やタブを取り除かない。
+
 2 の確かめが要るのは、Lua ディセクタが、`print` で標準出力に文字を書けるからである（M4）。その行をパケットとして数えると、総数が狂う。パケットの行でないものが混ざっていたら、数を返さない。
 
 成功の結果の項目（この順に並べる）：
@@ -662,7 +667,7 @@ tshark が読み解けなかった中身は、`Data (N bytes)` という見出�
 | `ok`、`message`、`tshark` | 3.3 のとおり。`message` は、いつも「パケットの詳細です。」 |
 | `returned` | 返したフレームの数 |
 | `truncated` | 大きさの上限のために、切ったか、返さなかったフレームがあれば `true` |
-| `omitted` | 大きさの上限のために返さなかった、フレーム番号の並び |
+| `omitted` | 大きさの上限のために返さなかった、フレーム番号の並び（番号の小さい順） |
 | `not_found` | キャプチャにないフレーム番号の並び |
 | `frames` | フレームの並び（番号の小さい順）。`number`（フレーム番号）、`truncated`（途中で切ったか）、`text`（層ごとの中身） |
 
@@ -884,7 +889,7 @@ description: Wireshark のキャプチャファイル（.pcap / .pcapng）を ts
 | シェル | 条件の書き方 | 確かめたか |
 | --- | --- | --- |
 | bash（Linux） | `--filter 'http.request.uri contains "/status"'` | 確かめた（M14） |
-| Git Bash（Windows） | 上と同じ | まだ。Git Bash は、`/` で始まる値を書き換える（embedded-debug-kit の文書）。条件は `/` で始まらないので、そのまま届く見込みである |
+| Git Bash（Windows） | 上と同じ | まだ。Git Bash は、`/` で始まる値を書き換える（embedded-debug-kit の文書）。条件は `/` で始まらないので、そのまま届く見込みである。CI の最初の実行で確かめる（テストの条件は、`==` のすぐ後ろに、`/` で始まる値を持つ。9.5）。書き換えられたら、Git Bash の書き方の先頭に `MSYS_NO_PATHCONV=1` を付け、SKILL.md の表を直す |
 | PowerShell 7.3 以上 | 上と同じ | まだ。そのまま届く見込みである |
 | それより古い PowerShell（Windows PowerShell 5.1 など） | 条件の中の `"` を、`\"` と書く。`--filter 'http.request.uri contains \"/status\"'` | まだ。この PowerShell は、引数の中の `"` を落とす（embedded-debug-kit の文書）。`\"` と書けば届く見込みである |
 
@@ -985,7 +990,9 @@ SKILL.md の中では、手引きの名前を、`[reference/tcp.md](reference/tc
 
 ### 7.3 手引きの中の、条件の書き方
 
-手引きの中で、`--filter` に書く条件を示すときは、「条件：`tcp.analysis.retransmission`」の形で書く。`--columns` に足すフィールドを示すときは、「列：`tcp.stream` `tcp.len`」の形で書く。
+手引きの中で、`--filter` に書く条件を示すときは、「条件：`tcp.analysis.retransmission`」の形で書く。`--columns` に足すフィールドを示すときは、「列：`tcp.stream` `tcp.len`」の形で書く。列を2つ以上書くときは、半角の空白1つで区切る。
+
+手引きの中の、tshark のフィールドの名前は、必ず、この2つの形のどちらかで書く。この形で書いていない名前は、テストが確かめないからである。
 
 テストは、この形で書かれた条件と列を全部拾い、実物の tshark で受け付けられることを確かめる（9.4 の `test_guide_conditions_are_accepted`）。AI は、tshark にないフィールドの名前を作りやすい（たとえば `mqtt.reason_code` は、tshark 4.2.2 にない。M17）。手引きに誤った名前が入るのを、テストで防ぐ。
 
@@ -1042,7 +1049,7 @@ SKILL.md の `## 報告の形` に、次の形を書く（REQ-703）。
 2. キャプチャには、第三者の認証情報や個人の情報が入っていることがあります。このプラグインは、それを伏せません。
 3. 出所の分からないキャプチャや Lua ディセクタを使うことには、危険があります。Lua ディセクタはプログラムで、プラグインは中身を確かめません。tshark は、最新に保ってください。
 4. 実行の確認を減らしたいときは、お使いの CLI の設定で行ってください。プラグインは、確認を省く設定を持ちません。
-5. 結果を自分で確かめるには、結果の `tshark` の `args` を、`tshark` に渡します。環境変数 `WIRESHARK_CONFIG_DIR` と `HOME` に、存在しないフォルダを指定してから動かすと、スクリプトと同じ条件になります。スクリプトは、お使いの Wireshark の設定と、ご自分で Wireshark に入れた Lua を使わずに、tshark を動かします。
+5. 結果を自分で確かめるには、結果の `tshark` の `args` を、`tshark` に渡します。環境変数 `WIRESHARK_CONFIG_DIR` と `HOME` に、存在しないフォルダを指定してから動かすと、スクリプトと同じ条件になります。スクリプトは、お使いの Wireshark の設定と、ご自分で Wireshark に入れた Lua を使わずに、tshark を動かします。この2つを指定しないと、お使いの設定や Lua で、結果が変わることがあります。
 6. スクリプトの出力をそのまま見ると、日本語は `\u3042` のような形で出ます（文字が化けないようにするためです）。内容は、AI が日本語で伝えます。
 7. スクリプトは、ファイルを作りません。uv は、自分のキャッシュのフォルダに書き込みます。
 
@@ -1151,7 +1158,7 @@ SKILL.md の `## 報告の形` に、次の形を書く（REQ-703）。
 - `run(*args)`：`[sys.executable, スクリプト] + args` を、別のプロセスで動かす。標準出力は、ASCII の文字として読む（Windows の改行 `\r\n` は、Python が `\n` に直す）。それが、1行の JSON で、8,000 文字以内であることを、毎回確かめる。JSON に余分な空白がないこと（3.3）も、ここで確かめる。終了コード、結果、標準エラー出力、標準出力の1行を返す。
 - `run_main(*args)`：スクリプトを読み込み、`main(args)` を動かす。差し替えが要るテストで使う。確かめることと、返すものは、`run` と同じである。読み込む前に `sys.dont_write_bytecode = True` として、`__pycache__` を作らせない。
 
-Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない（M9）。実物の tshark に Lua を読ませるテスト（`test_lua_dissector`、`test_broken_lua_is_an_error`、`test_personal_lua_is_not_loaded`）は、このときだけ飛ばす。見分けるのは、テストである（`os.getuid` がある OS で、`os.getuid()` か `os.getgid()` が 0 のとき）。スクリプトは、見分けない（5.2）。
+Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない（M9）。このときだけ、実物の tshark に Lua を読ませるところを飛ばす。`test_lua_dissector` と `test_personal_lua_is_not_loaded` は、全部を飛ばす。`test_broken_lua_is_an_error` は、実物の tshark に、書き方の誤った Lua を読ませるところだけを飛ばし、飛ばしたと記録する。残り（F7 と、偽の tshark を使うところ）は、root でも動かす。見分けるのは、テストである（`os.getuid` がある OS で、`os.getuid()` か `os.getgid()` が 0 のとき）。スクリプトは、見分けない（5.2）。
 
 ### 9.2 合成のキャプチャ
 
@@ -1341,8 +1348,8 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | テスト | 要件 | 確かめること |
 | --- | --- | --- |
 | `test_output_is_one_line_of_ascii_json` | REQ-015 | 4つの操作と、失敗（F13）の標準出力が、ASCII だけの1行で、JSON 1つである。`ok` と `message` がある。`message` を JSON として読むと、日本語の文字に戻る。どのときも、標準エラー出力は空である（3.5） |
-| `test_runs_from_the_shell` | REQ-015 | 9.5 の形のコマンドを、ファイルに書いて、シェルから動かす。Linux では bash。Windows では、その PC にあるもの全部（Windows PowerShell 5.1、PowerShell 7、Git Bash）。ないものは、飛ばしたと記録する（黙って外すと、どのシェルで確かめたかが、テストの記録から分からない）。1つもなければ、失敗にする。条件は `http.request.uri contains "/status?n=01"`、列は `tcp.stream tcp.len`。条件の書き方は、シェルごとに、7.1 の表のとおりにする。どのシェルでも、`total` が 1、フレーム番号が 4、`tshark.args` の `-Y` のすぐ後ろが、この条件と1文字も違わず、`columns` の最後の2つが `tcp.stream` と `tcp.len` で、`message` が日本語に戻る |
-| `test_exit_codes` | REQ-016 | 成功は 0。条件の誤り、ないキャプチャ、引数の誤りは 2。時間切れ、思わぬ終了コード、版を読めない（どれも偽の tshark）は 1。版を読めない偽物は、版を、出力の2行目に書く（版は1行目から読むので、読めない。3.6）。`subprocess.run` が思わぬ誤り（文が 5,000 文字の `RuntimeError`。誤りの記録が、2,000 文字を超える）を起こしたときも 1 で、標準出力は1行の JSON のまま、標準エラー出力は空でなく、2,000 文字以内である。標準エラー出力に、誤りの記録の先頭の行（`Traceback`）はない（書くのは、記録の最後の 2,000 文字。3.5）。`message` に `...[cut 4880 chars]` がある（誤りの中身は、120 文字で切る。3.9） |
+| `test_runs_from_the_shell` | REQ-015 | 9.5 の形のコマンドを、ファイルに書いて、シェルから動かす。Linux では bash。Windows では、その PC にあるもの全部（Windows PowerShell 5.1、PowerShell 7、Git Bash）。ないものは、飛ばしたと記録する（黙って外すと、どのシェルで確かめたかが、テストの記録から分からない）。1つもなければ、失敗にする。条件は `http.request.uri == "/status?n=01"`、列は `tcp.stream tcp.len`（条件は、`==` のすぐ後ろに、`/` で始まる値を持つ。Git Bash がこういう値を書き換えるなら、ここで分かる。7.1）。条件の書き方は、シェルごとに、7.1 の表のとおりにする。どのシェルでも、`total` が 1、フレーム番号が 4、`tshark.args` の `-Y` のすぐ後ろが、この条件と1文字も違わず、`columns` の最後の2つが `tcp.stream` と `tcp.len` で、`message` が日本語に戻る |
+| `test_exit_codes` | REQ-016 | 成功は 0。条件の誤り、ないキャプチャ、引数の誤りは 2。時間切れ、思わぬ終了コード、版を読めない（どれも偽の tshark）は 1 で、結果の形は、順に F8、F14、F5 である（3.9）。F14 の `tshark_message` に、偽物が標準エラー出力に書いた `boom` がある。F5 の `tshark.version` は `null` である。版を読めない偽物は、版を、出力の2行目に書く（版は1行目から読むので、読めない。3.6）。`subprocess.run` が思わぬ誤り（文が 5,000 文字の `RuntimeError`。誤りの記録が、2,000 文字を超える）を起こしたときも 1 で、標準出力は1行の JSON のまま、標準エラー出力は空でなく、2,000 文字以内である。標準エラー出力に、誤りの記録の先頭の行（`Traceback`）はない（書くのは、記録の最後の 2,000 文字。3.5）。`message` に `...[cut 4880 chars]` がある（誤りの中身は、120 文字で切る。3.9） |
 | `test_failures_explain_what_to_check` | REQ-017 | F1〜F4、F7、F10〜F13 のそれぞれで、`ok` が `false`。`message` に、日本語の文字と、下の「目印の言葉」がある。tshark が失敗したもの（F10〜F13）には、`tshark_message` がある |
 | `test_uses_only_the_standard_library` | REQ-014 | スクリプトが読み込むモジュールが、3.1 に挙げたものだけである（スクリプトを `ast` で読む） |
 | `test_copied_skill_runs_with_uv_and_creates_nothing` | REQ-013、REQ-014、REQ-101、REQ-603 | スキルのフォルダだけを、一時フォルダに写す。別に、作業フォルダを作り、キャプチャの写しと、`3.99` と書いた `.python-version` と、`pyproject.toml` を置く。環境変数 `UV_PYTHON` を外し、作業フォルダで、写したスクリプトを 3.1 の形（`uv run --no-project --no-config`）で動かす。4つの操作（`--hex`、`--decode-as` つきも）は成功し、誤った条件は終了コード 2 になる。2つのフォルダのファイルの一覧と中身が、前と後で同じである。写したスキルのフォルダに、2章の `SKILL.md`、`reference`、`scripts`、`tests` のほかのものがなく、`scripts` にあるのは、スクリプトだけである（`no-wireshark-config` も、ほかのファイルも、できていない。先に動いたテストが元のフォルダに作ったものも、ここで見つかる。`SKILL.md` と `reference` があることは、ここでは見ない。`test_one_script_and_four_guides` が確かめる） |
@@ -1355,15 +1362,15 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | `test_overview_facts` | REQ-201 | `tcp_normal.pcap`、`tcp_retx_rst.pcap`、`tcp_connect_fail.pcap`、`toyp.pcap` の概観が、9.2 の正解（パケットの数、期間、リンクの種類、内訳、通信相手の組）と合う。`tcp_normal.pcap` の内訳の `depth` は、順に 0、1、2、3、4 である。テストの中で作った、パケットが 0 個のキャプチャは、成功で、`packets` 0、`duration_seconds` 0.0、`link_types` は `[]` |
 | `test_overview_warnings` | REQ-201 | `tcp_retx_rst.pcap` と `tcp_connect_fail.pcap` の警告の件数が、9.2 の正解と合う。`tcp_normal.pcap` に、再送の警告も、`Errors` と `Warns` もない。`toyp.pcap` に、警告がない。テストの中で作った ICMP のエコー要求のキャプチャ（応答はない）では、`level` が `Warns` で、`summary` に `No response` を含むものが、`count` 1 の1件である（2回読む方式でないと、出ない）。テストの中で作った、重複 ACK が続くキャプチャ（下の表）では、`summary` が `Duplicate ACK (#N)` で終わるものが、`level` は `Notes`、`count` は 3 の1件だけで、`retransmission` を含むものが `count` 1 である。さらに、偽の tshark が、下の4行の警告を返すと、`warnings` は3件になる（下） |
 | `test_overview_top_ten_pairs` | REQ-201 | テストの中で作った、12 組のキャプチャ（k 番目の組は、`10.0.1.k` から `10.0.2.k` への UDP が 13 − k 個。全部で 78 個）。`pairs` は 10 件で、`packets` は 12、11、…、3 の順。`pairs_omitted` は 2。`truncated` は `true` |
-| `test_overview_fits_in_4000` | REQ-202 | 5つのキャプチャの概観が、どれも 4,000 文字以内。さらに、偽の tshark が、内訳 300 行の統計（M3 の形）を返すと、結果は 4,000 文字以内で、`protocols_omitted` が 1 以上、`truncated` が `true`、返した件数と省いた件数の合計が 300 で、`protocols` の先頭は `eth` のままである（省くのは、後ろから）。最後に、`overview` に `--decode-as` を 150 個書くと、F17 になり、標準出力は 4,000 文字以内である（内訳、組、警告を全部省いても収まらないときは、F17。概観の上限は、ここでも 4,000 文字） |
+| `test_overview_fits_in_4000` | REQ-202 | 5つのキャプチャの概観が、どれも 4,000 文字以内。さらに、偽の tshark が、内訳 300 行の統計（M3 の形）を返すと、結果は 4,000 文字以内で、`protocols_omitted` が 1 以上、`truncated` が `true`、返した件数と省いた件数の合計が 300 で、`protocols` の先頭は `eth` のままである（省くのは、後ろから）。同じように、偽の tshark が、文の違う警告を 100 件返すと、結果は成功で、4,000 文字以内、`warnings` の件数と `warnings_omitted` の合計が 100 で、`warnings` の先頭は、初めの警告のままである（警告も、後ろから省く。4.2）。最後に、`overview` に `--decode-as` を 150 個書くと、F17 になり、標準出力は 4,000 文字以内である（内訳、組、警告を全部省いても収まらないときは、F17。概観の上限は、ここでも 4,000 文字） |
 | `test_overview_ignores_forged_headings` | REQ-201 | 偽の tshark が、警告の文の中に、見出しと同じ行（`Protocol Hierarchy Statistics`、`IPv4 Conversations`）と、作り物の内訳と組の行を入れた統計を返す（M3 の形）。`packets`、`link_types`、`pairs` は、その後ろに出た本物の表のとおりである。本物の表には、IPv4 の組（1個）と、IPv6 の組（`fe80::1` と `fe80::2`。5個）を、1つずつ入れておく。`pairs` は、IPv6 の組が先になる（IPv4 と IPv6 を合わせて、パケットの多い順に並べる。4.2） |
-| `test_list_fixed_columns` | REQ-301、REQ-305 | `columns` の先頭の7つが、4.3 の名前と順である。`tcp_connect_fail.pcap` の行が、9.2 の正解と合う。1番の行の `info` に、矢印（`→`）がある（そのまま返す。4.3）。どの行も、列の数が `columns` と同じで、先頭が整数（フレーム番号）である。条件がないときは、全部のパケット（126）が対象になり、`tcp_normal.pcap` の4番と5番の行が、9.2 の正解と合う。`tcp_retx_rst.pcap` と `tcp_connect_fail.pcap` で、条件 `tcp.analysis.retransmission` と `tcp.flags.reset == 1` のフレーム番号が、9.2 の正解と合う |
-| `test_list_extra_columns` | REQ-302 | `tcp_connect_fail.pcap` の `--columns tcp.stream tcp.len` で、列が2つ足され、値が正解と合う（`tcp.stream` は 9.2 のとおり。`tcp.len` は、どれも `"0"`）。`--columns frame.len tcp.len tcp.len _ws.col.Info` では、足される列は `tcp.len` の1つだけで、`length` と `info` の値は空にならない。`--columns tcp.stream,tcp.len` は F10 |
+| `test_list_fixed_columns` | REQ-301、REQ-305 | `columns` の先頭の7つが、4.3 の名前と順である。`tcp_connect_fail.pcap` の行が、9.2 の正解と合う。1番の行の `info` に、矢印（`→`）がある（そのまま返す。4.3）。どの行も、列の数が `columns` と同じで、先頭が整数（フレーム番号）である。条件がないときは、全部のパケット（126）が対象になり、`tcp_normal.pcap` の4番と5番の行が、9.2 の正解と合う。`tcp_retx_rst.pcap` と `tcp_connect_fail.pcap` で、条件 `tcp.analysis.retransmission` と `tcp.flags.reset == 1` のフレーム番号が、9.2 の正解と合う。最後に、偽の tshark が、`info` の値の前と後ろに空白を1つずつ付けた行を返すと、その値は、空白が付いたまま返る（セルは、tshark が出したとおりに返す。4.3） |
+| `test_list_extra_columns` | REQ-302 | `tcp_connect_fail.pcap` の `--columns tcp.stream tcp.len` で、列が2つ足され、値が正解と合う（`tcp.stream` は 9.2 のとおり。`tcp.len` は、どれも `"0"`）。`tcp_normal.pcap` の `--columns http.response_in --limit 3` では、1〜3番の足した列が、どれも空の文字列である（HTTP のパケットではないので、値がない。値のないセルが行の最後にあっても、行として読める。4.3）。`--columns frame.len tcp.len tcp.len _ws.col.Info` では、足される列は `tcp.len` の1つだけで、`length` と `info` の値は空にならない。`--columns tcp.stream,tcp.len` は F10 |
 | `test_list_counts_come_before_rows` | REQ-303 | 標準出力の文字の並びで、`"total"`、`"returned"`、`"truncated"` が、`"rows"` より前にある。条件 `http.request` で、`total` 40、`returned` 40、`truncated` は `false`、フレーム番号は 4、7、…、121 |
 | `test_list_zero_matches` | REQ-303 | 合うパケットがない条件（`tcp.port == 1`）で、成功（終了コード 0）。`total` 0、`returned` 0、`truncated` は `false`、`rows` は空。`message` に「起きていない」がある |
 | `test_list_rejects_lines_that_are_not_rows` | REQ-303 | 偽の tshark が、パケットの行の前と間に、行でない文字（`toyp.lua loaded` の行と、`dissecting`、タブ、`1` の行）を混ぜて返すと、F15（終了コード 2）。結果に `total` も `rows` もない。片方だけを混ぜたとき、列の数は合うが1個目が数字でない行を混ぜたとき、1個目は数字だが列の数が違う行（`3`、タブ、`printed`）を混ぜたときも、同じである（4.3 の2番の、2つの確かめを、どちらも見る） |
 | `test_list_limit_and_start` | REQ-304 | 既定で 50 行。`--limit 10 --start 21` で、`start` が 21、`next_start` が 31、フレーム番号 21〜30。`--limit 200` で始め、`next_start` をたどると、フレーム番号 1〜126 が、抜けも重なりもなく取れる。`--start 127` は、`returned` 0 で `truncated` は `false`。`--limit 0`、`--limit 201`、`--start 0` は F2 |
-| `test_long_values_are_cut` | REQ-306 | `injection.pcap` の4番の `info` と URI の列が、9.2 の正解の形（120 文字 ＋ `...[cut N chars]`）である |
+| `test_long_values_are_cut` | REQ-306 | `injection.pcap` の4番の `info` と URI の列が、9.2 の正解の形（120 文字 ＋ `...[cut N chars]`）である。さらに、偽の tshark が、送信元、宛先、プロトコルがどれも 150 文字の行を返すと、3つとも、先頭の 120 文字の後ろに `...[cut 30 chars]` が付く（文字列のセルは、どれも切る。3.8、4.3） |
 | `test_bad_filter_and_field_are_errors` | REQ-307 | 条件 `tcp.port ==` と `nosuch.field` は、F13（終了コード 2）。`toyp.pcap` の条件 `toyp.type == 3` も、`--lua` を付けないときは、F13。`--columns nosuch.field` は、F10（終了コード 2）で、`tshark_message` に `nosuch.field` がある。どれも、結果に `total` がない |
 | `test_list_reads_twice` | REQ-308 | `tcp_normal.pcap` の条件 `frame.number == 4`、列 `http.response_in` の値が `"5"`。`tshark.args` に `-2` がある |
 | `test_detail_returns_layers` | REQ-401 | `tcp_normal.pcap` の4番の `text` が、9.2 の正解と合う。`text` は、`Frame 4: ` で始まる（Frame の見出しの行は、残す。4.4）。`--frames 4 5` と `--frames 5 4 4` が、同じ2つのフレームを、番号の順に返す。`--frames 4 999` は成功で、`returned` が 1、`not_found` が `[999]`。`--frames 999` だけでも成功で、`returned` が 0、`not_found` が `[999]`、`frames` が `[]`（1つも見つからなくても、失敗にしない。4.4）。さらに、tshark と同じフォルダにある editcap で、`tcp_retx_rst.pcap` の5番にコメント（`NOTE-FOR-5`）を付けたキャプチャを、一時フォルダに作る。`--frames 4 5` で、コメントの文字は、5番の `text` にあり、4番の `text` にない |
@@ -1374,11 +1381,11 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | `test_reading_by_the_protocol_spec` | REQ-501 | `toyp.pcap` の5番で、`detail --hex` の `text` に `54 50 01 00 03 ff` と `Data: 5450010003fff173656e736f722d41` があり、列 `udp.payload` が `5450010003fff173656e736f722d41` である（仕様書と照らすための16進を取れる）。列 `udp.payload` は、9個とも、9.2 の表の16進と同じで、どの行も `protocol` は `UDP` である |
 | `test_lua_dissector` | REQ-511、REQ-302 | `toyp.lua` を、名前に空白と日本語のあるフォルダ（`lua 日本語`）に写して、`--lua` に渡す。概観、一覧、詳細が、9.2 の正解（Lua あり）と合う。`--lua` を2回書いても動く（2つ目は、テストの中で作った、空の Lua のファイル）。`tshark.args` に、`-X` と `lua_script:` ＋ 場所が、書いた順に2組ある |
 | `test_only_the_given_lua_is_passed` | REQ-512、REQ-513 | `subprocess.run` に渡された引数を記録する。`--lua` がないとき、`-X` はない。あるとき、`-X` の値は `lua_script:` ＋ 渡した場所で、渡した数だけある。中身が Lua でないファイル（でたらめなバイト）でも、スクリプトは断らずに、tshark に渡す |
-| `test_broken_lua_is_an_error` | REQ-514 | 書き方の誤った Lua のファイル（`local x = (`）を作って渡すと、F9（終了コード 2）。`tshark_message` に `Lua` がある。ないファイルと、フォルダは、F7（終了コード 2）で、キャプチャを読む tshark は動かされない。結果の `tshark.args` は `["--version"]` である（3.9）。さらに、偽の tshark で、F9 にしない場合を2つ確かめる（3.7）。`--lua` があり、標準エラー出力が `tshark: a note about Lua` のとき。`--lua` がなく、標準エラー出力が `tshark: Lua: note` のとき。どちらも、成功である |
-| `test_no_shell` | REQ-601 | `subprocess.run` の呼び出しを記録する。1つ目の引数はリストである。`shell` は渡されていないか、`False` である。`stdin` は `subprocess.DEVNULL` である（標準入力は、つながない。3.7）。条件 `frame.number == 1; touch x` は、1つの引数のまま渡る（F13 になり、`x` というファイルはできない） |
-| `test_tshark_arguments_are_fixed` | REQ-602 | 3つの操作について、記録した引数の並びが、4章の並びと、1つずつ同じである（下の表） |
+| `test_broken_lua_is_an_error` | REQ-514 | 書き方の誤った Lua のファイル（`local x = (`）を作って、実物の tshark に渡すと、F9（終了コード 2）。`tshark_message` に `Lua` がある。root では、ここだけを飛ばし、飛ばしたと記録する（9.1）。ここから後ろは、root でも確かめる。ないファイルと、フォルダは、F7（終了コード 2）で、キャプチャを読む tshark は動かされない。結果の `tshark.args` は `["--version"]` である（3.9）。さらに、偽の tshark で、F9 にしない場合を2つ確かめる（3.7）。`--lua` があり、標準エラー出力が `tshark: a note about Lua` のとき。`--lua` がなく、標準エラー出力が `tshark: Lua: note` のとき。どちらも、成功である。最後に、`--lua` があり、偽の tshark が、終了コード 0 で、標準エラー出力に `tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>`（M9 のメッセージ）を出すと、`list`、`overview`、`detail` のどれでも F9 で、`tshark_message` に `'(' expected` がある（3.7 の確かめは、どの操作にもかかる） |
+| `test_no_shell` | REQ-601 | `subprocess.run` の呼び出しを記録する。1つ目の引数はリストである。`shell` は渡されていないか、`False` である。`stdin` は `subprocess.DEVNULL` である（標準入力は、つながない。3.7）。`encoding` は `utf-8`、`errors` は `replace` である（3.7 の決まった形）。どれも、版の確かめと、キャプチャを読むものの、両方の呼び出しで見る。条件 `frame.number == 1; touch x` は、1つの引数のまま渡る（F13 になり、`x` というファイルはできない） |
+| `test_tshark_arguments_are_fixed` | REQ-602 | 3つの操作について、記録した引数の並びが、4章の並びと、1つずつ同じである（下の表）。`--decode-as` と `--lua` を付けた形も、3つの操作のどれでも比べる（3.7 の、初めの並び） |
 | `test_time_limit` | REQ-604 | `subprocess.run` が時間切れを起こすように差し替えると、F8（終了コード 1）。結果に `rows`、`frames`、`packets` がない。記録した呼び出しは、どれも `timeout` が 90 である。さらに、`TIME_LIMIT` を 0.001 に差し替えて実物を動かすと、F8 になる。どちらのときも、標準エラー出力は空である（思わぬ誤り F16 は、結果の形が F8 と同じなので、ここで見分ける。3.5） |
-| `test_result_fits_in_8000` | REQ-605 | `tcp_normal.pcap` の `list --limit 200` は、8,000 文字以内で、`returned` が 1 以上、126 より小さく、`truncated` が `true`。`detail --frames 4 5 7` は、8,000 文字以内で、`truncated` が `true`、最後に返したフレームの `truncated` が `true`、`returned` と `omitted` の数の合計が 3。`detail --frames 1 2 3 4 5 --layers tcp` も、8,000 文字以内で、`truncated` が `true`、`returned` と `omitted` の数の合計が 5。`--decode-as` を 400 個書くと、F17。偽の tshark が、1行だけで 8,000 文字を超える行（足した列 12 個に、「あ」を 120 文字ずつ）を返したときも、F17（`returned` が 0 の成功にはならない） |
+| `test_result_fits_in_8000` | REQ-605 | `tcp_normal.pcap` の `list --limit 200` は、8,000 文字以内で、`returned` が 1 以上、126 より小さく、`truncated` が `true`。`detail --frames 4 5 7` は、8,000 文字以内で、`truncated` が `true`、最後に返したフレームの `truncated` が `true`、`returned` と `omitted` の数の合計が 3。`detail --frames 1 2 3 4 5 --layers tcp` も、8,000 文字以内で、`truncated` が `true`、`returned` と `omitted` の数の合計が 5。`detail --frames 4 5 7 8 10` は、`returned` と `omitted` の数の合計が 5 で、`omitted` が2個以上あり、番号の小さい順に並んでいる（4.4）。`--decode-as` を 400 個書くと、`list` でも、`detail --frames 4` でも、F17（引数だけで 8,000 文字を超える。3.8、4.4）。偽の tshark が、1行だけで 8,000 文字を超える行（足した列 12 個に、「あ」を 120 文字ずつ）を返したときも、F17（`returned` が 0 の成功にはならない） |
 | `test_user_settings_are_ignored` | REQ-606 | 一時フォルダに、利用者の設定のファイル（Linux では `wireshark/preferences`、Windows では `Wireshark\preferences`。中身は M2 のもの）を置き、環境変数 `HOME`、`XDG_CONFIG_HOME`、`APPDATA` を、その一時フォルダに向ける。まず、テストが自分で tshark を動かし、この設定が効くことを確かめる（1番の `tcp.seq` が `1000` になる）。次に、同じ環境変数でスクリプトを動かす。`list --columns tcp.seq` の `rows` が、ふつうに動かしたときと同じである（1番の `tcp.seq` は `"0"`）。`tshark.args` の先頭が `-n` である。`subprocess.run` に渡された `WIRESHARK_CONFIG_DIR` と `HOME` のフォルダは、どちらも存在しない |
 | `test_personal_lua_is_not_loaded` | REQ-512、REQ-606 | 一時フォルダを、利用者のホームに見立てる。その中の、利用者の Lua のフォルダ（Linux では `.local/lib/wireshark/plugins`、Windows では `Wireshark\plugins`）に、UDP の 40100 番の `protocol` を `MINE` に変える Lua のファイル（下）を置く。環境変数 `HOME`、`XDG_CONFIG_HOME`、`APPDATA` を、その一時フォルダに向ける。まず、テストが自分で tshark を動かし、この Lua が効くことを確かめる（`toyp.pcap` の1番の `_ws.col.protocol` が `MINE` になる）。次に、同じ環境変数でスクリプトを動かす。`list toyp.pcap` の1番の `protocol` は `UDP` で、`overview toyp.pcap` の `protocols` に `mine` がない。`--lua toyp.lua` を付けた `list` の1番の `protocol` は `TOYP` である。一時フォルダの中身は、前と後で同じである |
 | `test_time_is_relative` | REQ-606 | どのキャプチャも、1番の `time` が 0.0。`tcp_normal.pcap` の1〜4番は、0.0、0.01、0.0101、0.1（丸めない）。詳細の `text` に、`Arrival Time` も `Epoch` もない |
@@ -1405,11 +1412,13 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | 動かし方 | キャプチャを読む tshark の引数 |
 | --- | --- |
 | `overview C` | `-n -r C -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note` |
+| `overview C --decode-as tcp.port==12345,mqtt --lua L` | `-n -r C -d tcp.port==12345,mqtt -X lua_script:L -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note` |
 | `list C --filter "tcp.port == 80" --columns tcp.stream --decode-as tcp.port==12345,mqtt --lua L` | `-n -r C -d tcp.port==12345,mqtt -X lua_script:L -2 -Y "tcp.port == 80" -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info -e tcp.stream` |
 | `list C` | `-n -r C -2 -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info`（`-Y` は付かない） |
 | `list C --filter ""` | 上と同じ（空の条件は、書かなかったものとして扱う。3.2） |
 | `detail C --frames 15 4` | `-n -r C -2 -Y "frame.number in {4,15}" -V` |
 | `detail C --frames 4 --layers tcp http --hex` | `-n -r C -2 -Y "frame.number in {4}" -O tcp,http -x` |
+| `detail C --frames 4 --decode-as tcp.port==12345,mqtt --lua L` | `-n -r C -d tcp.port==12345,mqtt -X lua_script:L -2 -Y "frame.number in {4}" -V` |
 
 `test_overview_warnings` が作る、重複 ACK が続くキャプチャ（13 パケット。機器の 49157 番と、サーバーの 12345 番。時刻は、キャプチャの始まりからの秒）：
 
@@ -1466,7 +1475,7 @@ DissectorTable.get("udp.port"):add(40100, p)
 | `test_references_exist_in_the_spec` | REQ-804 | 設計書と、プラグインの中の Python のファイルに出てくる要件の番号が、どれも仕様書にある |
 | `test_every_requirement_is_traced` | REQ-804 | 仕様書のどの要件も、設計書の `## 10. 要件の追跡` の章の中（この見出しから、次の `## ` の見出しの前まで）にある |
 | `test_every_requirement_has_a_test` | REQ-804 | 仕様書の5章〜11章のどの要件の番号も、`test_` で始まる Python のファイルのどれかにある |
-| `test_manifests` | REQ-011、REQ-022 | 2つのマニフェストが、8.1 のとおりである（`$schema` のほかは同じ。項目は、8.1 にあるものだけ。`name` は、プラグインのフォルダの名前と同じ）。プラグインの中に、`hooks`、`agents`、`settings.json`、`.mcp.json`、`mcp.json` という名前のものがない |
+| `test_manifests` | REQ-011、REQ-022 | 2つのマニフェストが、8.1 のとおりである（`$schema` のほかは同じ。項目は、8.1 にあるものだけ。`name` は、プラグインのフォルダの名前と同じ）。プラグインの中に、`hooks`、`agents`、`settings.json`、`settings.local.json`、`.mcp.json`、`mcp.json` という名前のものがない |
 | `test_readme` | REQ-012、REQ-018 | README.md に、7.6 の言葉がある。最後の `## ` の見出しが `## してはいけないこと` である |
 
 仕様書の要件は、行の先頭が `- REQ-` ＋ 3けたの数 ＋ `：` の行から拾う。仕様書の5章〜11章の要件は、番号が 011 から 699 までのものである（11章の要件は、6xx）。`## ` の見出しを探すときは、コードの囲み（3つ続きのバッククォートで囲んだところ）の中の行を、見出しに数えない。
@@ -1479,27 +1488,28 @@ DissectorTable.get("udp.port"):add(40100, p)
 
 ```text
 cd plugins/wireshark-analysis-kit/skills/wireshark-analysis
-python3 -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v
 
 cd plugins/wireshark-analysis-kit
-python3 -m unittest discover -s tests/docs -v
+python3 -B -m unittest discover -s tests/docs -v
 ```
 
+- `-B` は、Python に `__pycache__` を作らせない指定である。付けないと、スキルのフォルダの `tests/` に `__pycache__` ができる。
 - tshark（4.2 以上）と uv が要る。
-- Linux で、root のユーザーか root のグループで動かすと、Lua を読ませるテスト3つが飛ばされる（9.1）。この設計の実測をした環境は root だったので、`unshare -U python3 -m unittest …` として、root でないユーザーの扱いで動かした。
+- Linux で、root のユーザーか root のグループで動かすと、実物の tshark に Lua を読ませるところが飛ばされる（テスト2つの全部と、テスト1つの一部。9.1）。この設計の実測をした環境は root だったので、`unshare -U python3 -B -m unittest …` として、root でないユーザーの扱いで動かした。
 - キャプチャを作り直すときは、`python3 tests/captures/make_captures.py` を動かす。
 
 `test_runs_from_the_shell` は、次の1行をファイルに書き、シェルに、そのファイルを動かさせる（`P` は Python、`S` はスクリプト、`C` はキャプチャの場所）。embedded-debug-kit のテストと同じやり方である。ファイルは、シェルごとに分ける。条件の書き方が、シェルで違うからである（7.1 の表）。
 
 ```text
 bash と Git Bash のファイル（run.sh）：
-'P' 'S' list 'C' --filter 'http.request.uri contains "/status?n=01"' --columns tcp.stream tcp.len --limit 3
+'P' 'S' list 'C' --filter 'http.request.uri == "/status?n=01"' --columns tcp.stream tcp.len --limit 3
 
 PowerShell 7 のファイル（run_pwsh.ps1。BOM 付きの UTF-8 で書く）：
-& 'P' 'S' list 'C' --filter 'http.request.uri contains "/status?n=01"' --columns tcp.stream tcp.len --limit 3
+& 'P' 'S' list 'C' --filter 'http.request.uri == "/status?n=01"' --columns tcp.stream tcp.len --limit 3
 
 Windows PowerShell 5.1 のファイル（run_powershell.ps1。BOM 付きの UTF-8 で書く）：
-& 'P' 'S' list 'C' --filter 'http.request.uri contains \"/status?n=01\"' --columns tcp.stream tcp.len --limit 3
+& 'P' 'S' list 'C' --filter 'http.request.uri == \"/status?n=01\"' --columns tcp.stream tcp.len --limit 3
 ```
 
 | シェル | 動かし方 | 探し方 |
@@ -1510,6 +1520,7 @@ Windows PowerShell 5.1 のファイル（run_powershell.ps1。BOM 付きの UTF-
 | Windows PowerShell 5.1 | `powershell -NoProfile -ExecutionPolicy Bypass -File run_powershell.ps1` | `shutil.which("powershell")` |
 
 - この条件は、`"` が1つでも失われると、tshark が断る。`"` の前に `\` が付いたまま届いても、断る（M7）。だから、`total` が 1 で、`tshark.args` の中の条件が書いたとおりなら、条件がそのまま届いている。
+- 条件は、`==` のすぐ後ろに、`/` で始まる値（`"/status?n=01"`）を持つ。Git Bash がこういう値を書き換えるなら、`tshark.args` の中の条件が、書いたものと違ってくる。テストは、条件を1文字ずつ比べるので、それが分かる（7.1）。
 - bash の形は、動くことを確かめた（M14）。Windows の3つは、まだ確かめていない。CI の最初の実行で確かめる（計測の計画）。
 - PowerShell 7 のファイルは、7.3 以上のための書き方である。GitHub の Windows のマシンの PowerShell 7 は、7.3 以上の見込みである。CI の最初の実行で、版を記録する。
 - 見込みと違って通らないシェルがあったときにすることは、7.1 に決めてある。
