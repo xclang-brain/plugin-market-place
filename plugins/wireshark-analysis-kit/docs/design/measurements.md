@@ -1,0 +1,1099 @@
+# wireshark-analysis-kit 実測の記録
+
+[設計書](design.md)の判断のもとになった、実測の記録である。決めたことは設計書に書き、ここには確かめた事実だけを書く。
+tshark や CLI の版を上げたら、ここを確かめ直す。
+
+## 確かめた環境
+
+どの節も、次の環境で、2026-12-07 に確かめた。
+
+| 項目 | 値 |
+| --- | --- |
+| 日付 | 2026-12-07 |
+| OS | Ubuntu 24.04.5 LTS（x86_64） |
+| tshark | TShark (Wireshark) 4.2.2（Ubuntu のパッケージ 4.2.2-1.1build3。Lua 5.2.4 つき） |
+| Python | 3.13.18 |
+| uv | 0.11.32 |
+| Claude Code | 2.1.337（M16 だけで使った） |
+| 同梱の道具 | editcap と capinfos（Ubuntu のパッケージ wireshark-common。tshark のパッケージと一緒に入る） |
+
+| 節 | 中身 | 確かめた日 | tshark と OS |
+| --- | --- | --- | --- |
+| M1 | 版の表示 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M2 | 利用者の設定、利用者の Lua のフォルダ、名前解決 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M3 | 概観に使う統計の出力 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M4 | 一覧に使う出力（`-T fields`） | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M5 | 2回読む方式（`-2`） | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M6 | 詳細に使う出力（`-V`、`-O`、`-x`） | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M7 | 誤りのときの、終了コードとメッセージ | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M8 | Decode As（`-d`） | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M9 | Lua ディセクタ（`-X lua_script:`） | 2026-12-07 | 4.2.2（Lua 5.2.4）、Ubuntu 24.04.5 |
+| M10 | 利用者の値が、オプションにならないこと | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M11 | 時間切れで止めること | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M12 | uv の動かし方と、作られるもの | 2026-12-07 | uv 0.11.32、Ubuntu 24.04.5 |
+| M13 | 合成のキャプチャ | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M14 | 試作での通しの確かめ | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M15 | テストの書き方の確かめ | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M16 | マニフェストの検証 | 2026-12-07 | Claude Code 2.1.337、Ubuntu 24.04.5 |
+| M17 | ポートの割り当てと、フィールドの名前 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
+| M18 | Python が、動かすファイルを探す順（`shutil.which`） | 2026-12-07 | Python 3.13.18 のソースコードを読んだ。Windows では動かしていない |
+
+## コマンドの書き方
+
+- tshark は、Python の `subprocess.run` に、引数の並びを渡して動かした。この文書では、同じ引数を、bash のコマンドの形で書く。
+- M2 のほかは、環境変数 `WIRESHARK_CONFIG_DIR` に、存在しないフォルダを指定して動かした。この指定は、コマンドには書いていない。
+- スクリプトは、tshark に、環境変数 `HOME` にも、同じ存在しないフォルダを渡す（設計書の 3.7。理由は M2）。M3 のコマンドの全部と、M4〜M10 の主なコマンドは、`HOME` も指定して動かし、指定しないときと結果が同じことを確かめた。試作での実測（M14、M15）は、どれも、`HOME` を渡す試作で取った。
+- この環境で実測をしたのは、root のユーザー（Linux の管理者）である。root のユーザーか、root のグループで動かした tshark は、Lua を読み込まない（M9）。そこで、root でないユーザーとして動かすために、コマンドの前に `unshare -U` を付けた（`unshare -U` は、ユーザーを `nobody`、グループを `nogroup` として動かす、Linux のコマンド）。この文書では、`unshare -U` を書いていない。root のまま動かしたものは、そう書く。
+- キャプチャは、設計書の 9.2 のとおりに作ったものである。実測は、リポジトリの外の作業用のフォルダで行った。場所は、リポジトリに置いたときの形（スキルのフォルダから見た `tests/captures/…`）で書く。
+- `tests/captures/` にないファイルは、その節で、作り方を書く。
+
+## M1 版の表示
+
+```text
+tshark --version
+```
+
+- 終了コードは 0。標準エラー出力は空。0.2 秒ほどで終わる。
+- 標準出力の1行目は、`TShark (Wireshark) 4.2.2 (Git v4.2.2 packaged as 4.2.2-1.1build3).` である。
+- root のまま動かすと、どの引数でも、標準エラー出力に次の1行が出る。終了コードと標準出力は、変わらない。
+
+  ```text
+  Running as user "root" and group "root". This could be dangerous.
+  ```
+
+## M2 利用者の設定、利用者の Lua のフォルダ、名前解決
+
+一時フォルダを利用者のホームに見立てて、次の3つのファイルを置いた。環境変数 `HOME` を、そのフォルダに向け、`XDG_CONFIG_HOME` を、その中の `.config` に向けて動かした。
+
+| ファイル | 中身 |
+| --- | --- |
+| `.config/wireshark/preferences` | `gui.column.format: "No.", "%m", "MyInfo", "%i"`、`nameres.mac_name: TRUE`、`tcp.relative_sequence_numbers: FALSE` の3行 |
+| `.config/wireshark/hosts` | `10.0.0.1 server.example` |
+| `.local/lib/wireshark/plugins/hello.lua` | 標準エラー出力に `PERSONAL PLUGIN LOADED` と書くだけの Lua |
+
+`WIRESHARK_CONFIG_DIR` を指定しないとき：
+
+```text
+tshark -r tests/captures/tcp_normal.pcap -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.def_dst -e _ws.col.protocol -e tcp.seq -e eth.dst
+```
+
+- 終了コードは 1。標準エラー出力は、`tshark: Some fields aren't valid:`、`_ws.col.protocol`、`_ws.col.def_dst` の3行。利用者が列の設定を変えていると、決まった列を取れない。
+
+```text
+tshark -r tests/captures/tcp_normal.pcap -2 -Y "frame.number == 1" -T fields -e frame.number -e ip.dst -e tcp.seq
+```
+
+- 終了コードは 0。標準出力は `1	10.0.0.1	1000`。`tcp.seq`（TCP のシーケンス番号）は、設定のとおり、パケットに書かれた値のまま（1000）になる。
+
+`WIRESHARK_CONFIG_DIR` に、存在しないフォルダを指定したとき（`HOME` などは、上と同じ）：
+
+```text
+tshark -r tests/captures/tcp_normal.pcap -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.def_dst -e _ws.col.protocol -e tcp.seq
+```
+
+- 終了コードは 0。標準出力は `1	10.0.0.1	TCP	0`。列は既定のものになり、`tcp.seq` は、既定の、接続の始まりを 0 として数えた値（0）になる。利用者の設定は、使われない。
+- 指定したフォルダは、作られない。フォルダがないことの警告も、出ない。この文書の、ほかの全部の実測の後でも、フォルダはできていなかった。
+- 標準エラー出力に、`PERSONAL PLUGIN LOADED` が出る。利用者の Lua のフォルダ（`~/.local/lib/wireshark/plugins`）は、`WIRESHARK_CONFIG_DIR` を変えても、読み込まれる。
+
+```text
+tshark -G folders
+```
+
+- `Personal configuration:` は、指定した、存在しないフォルダになる。
+- `Personal Lua Plugins:` は `<ホーム>/.local/lib/wireshark/plugins`、`Global Lua Plugins:` は `/usr/lib/x86_64-linux-gnu/wireshark/plugins` のままで、変わらない。
+
+root のまま動かしたとき：
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number == 1" -T fields -e frame.number
+```
+
+- `PERSONAL PLUGIN LOADED` は出ない。root では、利用者の Lua のフォルダは読み込まれない。
+
+tshark が、利用者の設定のファイルを探す場所（テスト `test_user_settings_are_ignored` の書き方を決めるために確かめた）：
+
+一時フォルダ `t1` に `t1/wireshark/preferences` を、`t2` に `t2/.config/wireshark/preferences` を置いた。中身は、どちらも、`gui.column.format: "No.", "%m", "MyInfo", "%i"` と `tcp.relative_sequence_numbers: FALSE` の2行である。次のコマンドを、環境変数を変えながら動かした。`WIRESHARK_CONFIG_DIR` は、表に書いたときだけ指定した。
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y frame.number==1 -T fields -e frame.number -e tcp.seq
+tshark -G folders
+```
+
+| 環境変数 | 1つ目の標準出力 | 分かること |
+| --- | --- | --- |
+| `HOME`、`XDG_CONFIG_HOME`、`APPDATA` を、どれも `t1` に | `1	1000` | 設定が読まれる。`-G folders` の `Personal configuration:` は、`t1/wireshark` になる |
+| 上に加えて、`WIRESHARK_CONFIG_DIR` を、存在しない `t1/none` に | `1	0` | 設定は読まれない。`t1/none` は、作られない |
+| `HOME` を `t2` に、`XDG_CONFIG_HOME` を `t2/.config` に | `1	1000` | 設定が読まれる |
+| `HOME` と `XDG_CONFIG_HOME` を、どちらも `t2` に | `1	0` | 設定は読まれない。tshark が探すのは `<XDG_CONFIG_HOME>/wireshark` で、`.config` を間に入れない |
+| `HOME` を `t2` に。`XDG_CONFIG_HOME` は、指定しない | `1	1000` | 設定が読まれる。`XDG_CONFIG_HOME` がないときは、`<HOME>/.config/wireshark` を探す |
+
+- だから、テストで、環境変数を一時フォルダに向けるときは、設定のファイルを `<一時フォルダ>/wireshark/preferences` に置く。置く場所を誤ると、設定が読まれないので、何も確かめていないのに、テストが通ってしまう。テストは、先に、設定が効くこと（`1000` になること）を確かめる。
+- 1行目の環境変数のまま、試作の `list tests/captures/tcp_normal.pcap --columns tcp.seq --limit 1` を動かした。1番の `tcp.seq` は `"0"` で、`t1` の中に、新しいファイルやフォルダはできなかった。
+- Windows で tshark が探す場所（`%APPDATA%\Wireshark`）は、まだ確かめていない。
+
+利用者の Lua のフォルダ（`HOME` も、存在しないフォルダにしたとき）：
+
+一時フォルダ `home1` に、`home1/.local/lib/wireshark/plugins/mine.lua` を置いた。UDP の 40100 番のパケットの、プロトコルの列を `MINE` に、要約の列を `personal plugin changed this row` に変える Lua である。root でないユーザーとして、次のコマンドを、環境変数を変えながら動かした。
+
+```text
+tshark -n -r tests/captures/toyp.pcap -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+tshark -G folders
+```
+
+| 環境変数 | 1つ目の標準出力 | 分かること |
+| --- | --- | --- |
+| `HOME` を `home1` に。`WIRESHARK_CONFIG_DIR` を、存在しないフォルダに | `1	MINE	personal plugin changed this row` | 利用者の Lua が読み込まれ、結果が変わる |
+| `HOME` と `WIRESHARK_CONFIG_DIR` を、どちらも、同じ存在しないフォルダに | `1	UDP	40100 → 40100 Len=15` | 読み込まれない。終了コードは 0、標準エラー出力は空。指定したフォルダは、作られない |
+
+- 2行目の環境変数では、`-G folders` の `Personal Lua Plugins:` は、`<存在しないフォルダ>/.local/lib/wireshark/plugins` になる。
+- 環境変数 `HOME` を `home1` にして、試作を動かした。tshark に `HOME` を渡さない試作では、`--lua` を付けなくても、結果が変わった。`list tests/captures/toyp.pcap --limit 1` の `protocol` は `MINE`、`overview` の `protocols` には `_ws.lua.fake` 9 と `mine` 9 が足され、`detail --frames 1` の `text` の最後の行は `My Personal Dissector` だった。
+- tshark に `HOME`（存在しないフォルダ）を渡す試作では、どれも、ふつうの結果だった（`protocol` は `UDP`、内訳は eth、ip、udp、data が 9 ずつ、`text` の最後の行は `Data (15 bytes)`）。`--lua tests/captures/toyp.lua` を付けると、`protocol` は `TOYP` になった。`home1` の中に、新しいファイルやフォルダはできなかった。
+- Windows で、tshark が利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）と、存在しない `WIRESHARK_CONFIG_DIR` で読み込まれなくなるかは、まだ確かめていない。
+
+Wireshark を入れたフォルダの中の Lua（`-G folders` の `Global Lua Plugins:`。この環境では `/usr/lib/x86_64-linux-gnu/wireshark/plugins`）：
+
+- この環境のこのフォルダには、Lua のファイルはない。あるのは、Wireshark に付いてくるプラグインのフォルダ `4.2`（中に `epan/profinet.so` など）だけである。このフォルダに書き込むには、管理者の権限が要る。ここには、書き込んでいない。
+- 代わりに、環境変数 `WIRESHARK_PLUGIN_DIR` で、このフォルダを、`mine.lua` を置いた一時フォルダに差し替えて、上の1つ目のコマンドを動かした（`HOME` と `WIRESHARK_CONFIG_DIR` は、存在しないフォルダ）。標準出力は `1	MINE	personal plugin changed this row` だった。Wireshark を入れたフォルダの中の Lua は、`HOME` と `WIRESHARK_CONFIG_DIR` を変えても、読み込まれる。
+- このとき、`-G folders` の `Global Plugins:` も、差し替えたフォルダの下（`…/4.2`）に変わった。この環境変数は、Wireshark に付いてくるプラグインのフォルダも、一緒に差し替える。
+
+名前解決（`cisco_mac.pcap` は、送り元の MAC アドレスが `00:00:0c:44:55:66` の、UDP のパケット1個のキャプチャ）：
+
+```text
+tshark -r cisco_mac.pcap -T fields -e frame.number -e _ws.col.def_src -e eth.src_resolved -e eth.src
+tshark -n -r cisco_mac.pcap -T fields -e frame.number -e _ws.col.def_src -e eth.src_resolved -e eth.src
+```
+
+- `-n` がないとき：`1	10.0.0.2	Cisco_44:55:66	00:00:0c:44:55:66`。MAC アドレスに、メーカーの名前が付く。
+- `-n` があるとき：`1	10.0.0.2	00:00:0c:44:55:66	00:00:0c:44:55:66`。名前は付かない。
+
+## M3 概観に使う統計の出力
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
+```
+
+終了コードは 0。標準エラー出力は空。0.1〜0.2 秒で終わる。標準出力（2,256 文字）は、次のとおり。
+
+```text
+
+Warns (1)
+=============
+   Frequency      Group           Protocol  Summary
+           1   Sequence                TCP  Connection reset (RST)
+
+Notes (1)
+=============
+   Frequency      Group           Protocol  Summary
+           1   Sequence                TCP  This frame is a (suspected) retransmission
+================================================================================
+IPv6 Conversations
+Filter:<No Filter>
+                                               |       <-      | |       ->      | |     Total     |    Relative    |   Duration   |
+                                               | Frames  Bytes | | Frames  Bytes | | Frames  Bytes |      Start     |              |
+================================================================================
+================================================================================
+IPv4 Conversations
+Filter:<No Filter>
+                                               |       <-      | |       ->      | |     Total     |    Relative    |   Duration   |
+                                               | Frames  Bytes | | Frames  Bytes | | Frames  Bytes |      Start     |              |
+10.0.0.2             <-> 10.0.0.1                   3 170 bytes       4 260 bytes       7 430 bytes     0.000000000         0.5000
+================================================================================
+
+===================================================================
+Protocol Hierarchy Statistics
+Filter: 
+
+eth                                      frames:7 bytes:430
+  ip                                     frames:7 bytes:430
+    tcp                                  frames:7 bytes:430
+      data                               frames:1 bytes:72
+===================================================================
+
+===================================
+| IO Statistics                   |
+|                                 |
+| Duration: 0.500 secs            |
+| Interval: 0.500 secs            |
+|                                 |
+| Col 1: Frames and bytes         |
+|---------------------------------|
+|                |1               |
+| Interval       | Frames | Bytes |
+|---------------------------------|
+| 0.000 <> 0.500 |      7 |   430 |
+===================================
+```
+
+- 統計は、`-z` を書いた順の逆に出る。警告が先で、通信相手の組、プロトコルの階層、期間が、その後に続く。
+- 通信相手の組の行は、空白で分けると 14 個になる。`<-` の Frames（4個目）は、右の相手から左の相手へのパケットの数。`->` の Frames（7個目）は、左から右への数。Total の Frames は 10 個目。
+- バイトの数が大きいときも、分けた数は 14 個のままである。3,000 個と 1,200 個の UDP のパケットを作って確かめた。行は `10.0.0.2  <-> 10.0.0.1  1200 62 kB  3000 4326 kB  4200 4388 kB  0.000000000  0.5199` となった（続いた空白は、ここでは縮めて書いた）。
+- プロトコルの階層は、空白 2 個の字下げで表される。いちばん外の層（字下げなし）のパケットの数の合計が、キャプチャのパケットの数である。
+- 警告（Wireshark の「エキスパート情報」）は、重さ（Severity）ごとの見出し（`Errors (N)`、`Warns (N)`、`Notes (N)`）で分かれる。`expert,note` では、Chat の重さのものは出ない。表の列は、件数（Frequency）、分類（Group）、プロトコル（Protocol）、文（Summary）である。
+
+パケットが1個のキャプチャと、0個のキャプチャ（`one.pcap` は UDP のパケット1個。`empty.pcap` は、pcap のファイルの先頭の 24 バイトだけ）：
+
+```text
+tshark -n -r one.pcap -2 -q -z io,stat,0 -z io,phs
+tshark -n -r empty.pcap -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
+```
+
+- どちらも、終了コードは 0。
+- 1個のとき：`Duration: 0.000 secs` の行は出る。`Interval` の下の、数の行（`| 0.000 <> … |`）は出ない。階層の表には、`eth frames:1` などが出る。だから、パケットの数は、`io,stat` ではなく、階層の表から取る。
+- 0個のとき：見出しだけが出て、中身の行はない。
+
+警告の重さ（`warn.pcap` は、TCP の接続の後に、シーケンス番号の抜けたデータ、ウィンドウが 0 の ACK、UDP の 47000 番への TOYP のメッセージを入れた、7 パケットのキャプチャ）：
+
+```text
+tshark -n -r warn.pcap -2 -q -z expert,note
+```
+
+```text
+
+Errors (1)
+=============
+   Frequency      Group           Protocol  Summary
+           1  Malformed               HCrt  Malformed Packet (Exception occurred)
+
+Warns (2)
+=============
+   Frequency      Group           Protocol  Summary
+           1   Sequence                TCP  Previous segment(s) not captured (common at capture start)
+           1   Sequence                TCP  TCP Zero Window segment
+```
+
+- 取りこぼし（`Previous segment(s) not captured`）と、ゼロウィンドウは `Warns`、リセットも `Warns`、再送は `Notes` である。
+- 接続を閉じるときの注意（`This frame initiates the connection closing` など）は、`Notes` に出る。`tcp_normal.pcap` と `injection.pcap` の警告は、この2種類が1件ずつだけである。
+
+期間の行（`Duration:`）のけた数（UDP のパケット2個を、決めた間隔で入れたキャプチャを作って、`-n -r <キャプチャ> -2 -q -z io,stat,0` で確かめた）：
+
+| 2個のパケットの間隔（秒） | `Duration:` の行 |
+| --- | --- |
+| 9.9994 | `Duration: 9.999 secs` |
+| 9.9996 | `Duration: 10.000 secs` |
+| 10.584 | `Duration: 10.6 secs` |
+| 12.345678 | `Duration: 12.3 secs` |
+| 99.999 | `Duration: 100.0 secs` |
+| 3600.75 | `Duration: 3600.7 secs` |
+
+- 10 秒より短いときは、小数3けたまで出る。10 秒以上では、小数1けたまでになる。どちらも、丸めた数である。
+- 一覧に使う `frame.time_relative` は、どのキャプチャでも、小数9けたまで出た（`3600.750000000` など）。
+
+警告の文の中の改行（`forge.pcap` は、TOYP の形の UDP のパケット1個で、名前のところに、改行と、見出しと同じ行を入れたもの。`rawexpert.lua` は、名前の文字を、そのまま警告の文に入れる Lua ディセクタ。どちらも、この確かめのために作った）：
+
+```text
+tshark -n -r forge.pcap -X lua_script:rawexpert.lua -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
+```
+
+標準出力の始めは、次のとおり。
+
+```text
+
+Errors (1)
+=============
+   Frequency      Group           Protocol  Summary
+           1  Malformed               TOYQ  bad name x
+Protocol Hierarchy Statistics
+fake                                     frames:1000000 bytes:1
+IPv4 Conversations
+6.6.6.6 <-> 7.7.7.7 5 5 bytes 5 5 bytes 999999 5 bytes 0.0 0.0
+Notes (1)
+================================================================================
+IPv6 Conversations
+```
+
+- Lua ディセクタが警告の文に入れた改行は、そのまま出る。キャプチャの中の文字で、見出しと同じ行や、表の行に見える行を作れる。
+- 本物の表（`IPv4 Conversations`、`Protocol Hierarchy Statistics`、`IO Statistics`）は、その後ろに、もう一度出る。
+- 見出しが2回目に出たときに、それまでに拾ったその表の行を捨てる試作では、`packets` は 1、`link_types` は `["eth"]`、`pairs` は 1件（10.0.0.2 と 10.0.0.1）で、作り物の行は、結果に入らなかった。
+- 詳細に使う `-V` と `-O` の出力では、値の中の改行は、`\n` の2文字で出た（M4 と同じ）。
+
+Lua ディセクタが、パケットを読んでいる途中で誤りを起こすとき（`rt_err.lua` は、`toyp.lua` に、範囲の外を読む1行を足したもの）：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X lua_script:rt_err.lua -2 -q -z expert,note
+tshark -n -r tests/captures/toyp.pcap -X lua_script:rt_err.lua -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+```
+
+- どちらも、終了コードは 0。標準エラー出力は空。
+- 1つ目の標準出力は、`Errors (9)` の見出しと、`9  Undecoded  TOYP  Lua Error: rt_err.lua:15: Range is out of bounds` の行だった（続いた空白は、縮めて書いた）。
+- 2つ目の標準出力は、`1	UDP	40100 → 40100 Len=15` だった。そのパケットは、独自のプロトコルとして読まれない。
+- 試作の `overview` では、この警告の `summary` は、`Undecoded TOYP Lua Error: rt_err.lua:N: Range is out of bounds` になった（行の番号の 15 が、`N` に置き換わる。下の「数字だけが違う警告」）。
+
+1回だけ読む方式（`-2` なし）との違い（`icmp.pcap` は、M6 の、ICMP のエコー要求1個のキャプチャ。応答はない）：
+
+```text
+tshark -n -r icmp.pcap -q -z expert,note
+tshark -n -r icmp.pcap -2 -q -z expert,note
+```
+
+- `-2` がないとき：終了コードは 0。標準出力は、空だった。
+- `-2` があるとき：終了コードは 0。標準出力は、`Warns (1)` の見出しと、`1  Sequence  ICMP  No response seen to ICMP request` の行だった（続いた空白は、縮めて書いた）。
+- tshark は、応答が見えないことの警告を、2回読む方式のときだけ付ける。`-2` のない試作の `overview icmp.pcap` は、`warnings` が空だった。同じキャプチャの `detail`（2回読む方式）には、この警告が出ていた。`-2` を付けた試作では、`warnings` は、`{"level":"Warns","count":1,"summary":"Sequence ICMP No response seen to ICMP request"}` の1件になった。
+- `detail.pcap`（M6）でも、`-2` があるときだけ、`Warns (1)` と `1  Sequence  ICMPv6  No response seen to ICMPv6 request in frame 9` の行が足された。
+- ほかの 19 個のキャプチャでは、この節の初めのコマンドの標準出力、標準エラー出力、終了コードは、`-2` があってもなくても、まったく同じだった。19 個は、設計書の5つ、`pairs12.pcap`、`one.pcap`、`empty.pcap`、`forge.pcap`、`ctrl.pcap`（M4）、`cut.pcap`（M7。終了コードは、どちらも 2）、`commented.pcapng`（M6）、`sizes.pcap`、`tcpsizes.pcap`、`wide.pcap`（M14）、`can.pcap`、`mqtt5.pcap`（M17）、下の `dupack.pcap`、`dupack60.pcap` である。
+- かかる時間（`large.pcap` は、M11 の、21 MB、14,585 パケットのキャプチャ。この節の初めのコマンドを、7回ずつ動かした）：`-2` がないとき 0.29〜0.32 秒、`-2` があるとき 0.44〜0.55 秒。
+
+数字だけが違う警告（`dupack.pcap` は、設計書の 9.4 の、重複 ACK が3つ続く、13 パケットのキャプチャ。`dupack60.pcap` は、同じ作り方で、重複 ACK を 60 個にした、127 パケットのキャプチャ）：
+
+```text
+tshark -n -r dupack.pcap -2 -q -z expert,note
+tshark -n -r dupack60.pcap -2 -q -z expert,note
+```
+
+1つ目の標準出力は、次のとおり。
+
+```text
+
+Warns (1)
+=============
+   Frequency      Group           Protocol  Summary
+           1   Sequence                TCP  Previous segment(s) not captured (common at capture start)
+
+Notes (4)
+=============
+   Frequency      Group           Protocol  Summary
+           1   Sequence                TCP  Duplicate ACK (#1)
+           1   Sequence                TCP  Duplicate ACK (#2)
+           1   Sequence                TCP  Duplicate ACK (#3)
+           1   Sequence                TCP  This frame is a (suspected) retransmission
+```
+
+- tshark は、文がまったく同じ警告ごとに、件数を数える。文に数字が入る警告は、数字ごとに、別の行になる。
+- 2つ目では、`Notes (61)` の下に、`Duplicate ACK (#1)` から `(#60)` までの 60 行が出て、その後ろに、再送の1行が出た。警告の行は、合わせて 62 行である。行は、重さごとに、初めに出た順に並ぶ。
+- 警告の行を1件ずつ返す試作（数字を置き換えないもの）の `overview dupack60.pcap` は、3,945 文字で、`warnings` は 45 件（最後は `Duplicate ACK (#44)`）、`warnings_omitted` は 17、`truncated` は `true` だった。`summary` に `retransmission` を含むものは、なかった。同じキャプチャの `list --filter tcp.analysis.retransmission` の `total` は 1（126 番）、`list --filter tcp.analysis.duplicate_ack` の `total` は 60 である。
+- 単独の数字を `N` に置き換えて、同じになった行をまとめる試作では、`overview dupack60.pcap` は 916 文字で、`warnings` は次の3件、`warnings_omitted` は 0、`truncated` は `false` だった。`overview dupack.pcap` は 905 文字で、同じ3件（2件目の `count` は 3）だった。
+
+  ```json
+  [{"level":"Warns","count":1,"summary":"Sequence TCP Previous segment(s) not captured (common at capture start)"},
+   {"level":"Notes","count":60,"summary":"Sequence TCP Duplicate ACK (#N)"},
+   {"level":"Notes","count":1,"summary":"Sequence TCP This frame is a (suspected) retransmission"}]
+  ```
+
+- 置き換えに使う正規表現は、`\b\d+\b` である。`detail.pcap` の警告は、`Sequence ICMPv6 No response seen to ICMPv6 request in frame N` になった（`ICMPv6` の `6` は、そのまま）。設計書の5つのキャプチャの `warnings` は、置き換える前と同じだった。
+
+## M4 一覧に使う出力（`-T fields`）
+
+```text
+tshark -n -r tests/captures/tcp_connect_fail.pcap -2 -Y "tcp.flags.syn == 1 && tcp.flags.ack == 0" -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info -e tcp.stream
+```
+
+終了コードは 0。標準エラー出力は空。標準出力は、次の5行（列の区切りは、タブ）。
+
+```text
+1	0.000000000	10.0.0.2	10.0.0.1	TCP	62	49154 → 443 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM	0
+2	1.000000000	10.0.0.2	10.0.0.1	TCP	62	[TCP Retransmission] 49154 → 443 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM	0
+3	3.000000000	10.0.0.2	10.0.0.1	TCP	62	[TCP Retransmission] 49154 → 443 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM	0
+4	7.000000000	10.0.0.2	10.0.0.1	TCP	62	[TCP Retransmission] 49154 → 443 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM	0
+5	8.000000000	10.0.0.2	10.0.0.1	TCP	62	49155 → 8080 [SYN] Seq=0 Win=64240 Len=0 MSS=1460 SACK_PERM	1
+```
+
+- 1パケットが1行。行の数が、条件に合ったパケットの数である。
+- 出力は UTF-8 で、矢印（→、U+2192）を含む。
+- 値のないフィールドは、空の列になる。
+
+値の中の制御文字（`ctrl.pcap` は、MQTT のトピックが「a、改行、b、復帰、c、タブ、d、バックスラッシュ、e」のパケットと、TOYP の名前が同じ形のパケットを入れたキャプチャ）：
+
+```text
+tshark -n -r ctrl.pcap -X "lua_script:lua 日本語/toyp.lua" -2 -T fields -e frame.number -e mqtt.topic -e toyp.name -e _ws.col.info
+```
+
+- 4行目は `4	a\nb\rc\td\e		Publish Message [a\nb\rc\td\e]` となった。値の中の改行、復帰、タブは、tshark が `\n`、`\r`、`\t` の2文字にして出す。行やセルが、値の中で分かれることはない。
+- バックスラッシュは、1文字のまま出る。
+- ESC（0x1b）と、区切りの制御文字（0x1c）は、ふつうのフィールド（`http.request.uri`）では、そのままのバイトで出る。要約の列（`_ws.col.info`）では、`\033`、`\034` という文字になる（`injection.pcap` の4番で確かめた）。Python の `str.splitlines()` は、0x1c でも行を分けるので、使えない。
+
+同じフィールドを2回渡したとき：
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -Y "frame.number == 4" -T fields -e frame.number -e frame.len -e frame.number -e tcp.len -e frame.len
+```
+
+- 標準出力は、`（空）	（空）	4	18	72` だった。同じフィールドが2回あると、後ろの列にだけ値が出て、前の列は空になる。
+
+同じ列を指す、別の書き方の名前を渡したとき：
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -Y "frame.number == 4" -T fields -e frame.number -e _ws.col.def_src -e _ws.col.protocol -e _ws.col.info -e _ws.col.Info -e _ws.col.Source -e _ws.col.Protocol
+```
+
+- 標準出力は、`4	（空）	（空）	（空）	49153 → 12345 [PSH, ACK] Seq=1 Ack=1 Win=64240 Len=18	10.0.0.2	TCP` だった。`_ws.col.Info`、`_ws.col.Source`、`_ws.col.Protocol` は、`_ws.col.info`、`_ws.col.def_src`、`_ws.col.protocol` と同じ列を指す。後ろに渡すと、前の列（決まった列）が空になる。
+- 画面の列の名前でないもの（`-e _ws.col.def_dst_port`）は、終了コード 1 で、`tshark: Some fields aren't valid:` と出た。
+
+Lua ディセクタが、`print` で標準出力に書くとき（`print.lua` は、`toyp.lua` に、読み込みのときの `print("toyp.lua loaded")` と、パケットごとの `print("dissecting", pinfo.number)` を足したもの）：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X lua_script:print.lua -2 -Y "frame.number <= 2" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+```
+
+- 終了コードは 0。標準出力は 21 行だった。1行目は `toyp.lua loaded`。その後ろに、`dissecting`、タブ、番号の行が、1回目の読みで 9 行、2回目の読みで 9 行出た。パケットの行（`1	TOYP	REPORT seq=1` と `2	TOYP	ACK seq=1`）は、その間に混ざって出た。
+- 行の数を、そのままパケットの数にすると、2 ではなく 21 になる。パケットの行は、タブで分けた数と、1個目が数字であることで、見分けられる。
+- 同じ Lua ディセクタで `-O toyp` の詳細を出すと、`print` の行は、最初の `Frame` の行の前と、フレームの間と、最後のフレームの後ろに出た。試作の `detail` では、最初の `Frame` の行より前の行は捨てられ、ほかの行は `text` の中に混ざった。概観の統計（`-q -z io,phs`）では、統計の前に出て、試作の `overview` の結果には入らなかった。
+
+1つのパケットに、同じフィールドが複数あるとき：
+
+```text
+tshark -n -r tests/captures/tcp_connect_fail.pcap -2 -Y "frame.number == 1" -T fields -e frame.number -e tcp.option_kind -e http.host
+```
+
+- 標準出力は、`1	2,4,1,1	（空）` だった。複数の値は、`,` でつながれて、1つの列になる。
+
+行末（Python の動き）：
+
+- `subprocess.run` に `encoding="utf-8"` を渡すと、子のプロセスが出した `\r\n` は、`\n` になって届く。`a\r\nb\x1cc\r\n` と出すプロセスで確かめた。受け取った文字は `a\nb\x1cc\n` だった。Windows の tshark が `\r\n` で出しても、行の分け方は変えなくてよい見込みである（Windows では、まだ確かめていない）。
+
+## M5 2回読む方式（`-2`）
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -Y "frame.number == 4" -T fields -e frame.number -e http.response_in
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number == 4" -T fields -e frame.number -e http.response_in
+```
+
+- `-2` がないとき：`4	（空）`。応答のフレーム番号は、出ない。
+- `-2` があるとき：`4	5`。4番の要求への応答が、5番にあると分かる。
+
+## M6 詳細に使う出力（`-V`、`-O`、`-x`）
+
+```text
+tshark -n -r tests/captures/toyp.pcap -2 -Y "frame.number in {1}" -V
+```
+
+終了コードは 0。標準出力（2,643 文字）の、始めと終わりは、次のとおり。
+
+```text
+Frame 1: 57 bytes on wire (456 bits), 57 bytes captured (456 bits)
+    Encapsulation type: Ethernet (1)
+    Arrival Time: Nov 14, 2023 22:13:20.000000000 UTC
+    UTC Arrival Time: Nov 14, 2023 22:13:20.000000000 UTC
+    Epoch Arrival Time: 1700000000.000000000
+    [Time shift for this packet: 0.000000000 seconds]
+    [Time delta from previous captured frame: 0.000000000 seconds]
+    [Time delta from previous displayed frame: 0.000000000 seconds]
+    [Time since reference or first frame: 0.000000000 seconds]
+    Frame Number: 1
+    Frame Length: 57 bytes (456 bits)
+    Capture Length: 57 bytes (456 bits)
+    [Frame is marked: False]
+    [Frame is ignored: False]
+    [Protocols in frame: eth:ethertype:ip:udp:data]
+Ethernet II, Src: 02:00:0a:00:00:02, Dst: 02:00:0a:00:00:01
+    Destination: 02:00:0a:00:00:01
+（略）
+User Datagram Protocol, Src Port: 40100, Dst Port: 40100
+    Source Port: 40100
+    Destination Port: 40100
+    Length: 23
+    Checksum: 0xd2a4 [unverified]
+    [Checksum Status: Unverified]
+    [Stream index: 0]
+    [Timestamps]
+        [Time since first frame: 0.000000000 seconds]
+        [Time since previous frame: 0.000000000 seconds]
+    UDP payload (15 bytes)
+Data (15 bytes)
+
+0000  54 50 01 00 01 00 fd 73 65 6e 73 6f 72 2d 41      TP.....sensor-A
+    Data: 545001000100fd73656e736f722d41
+    [Length: 15]
+```
+
+- 層の見出しは、行の先頭から始まる。層の中身は、空白 4 個ずつ字下げされる。
+- Frame の層の中身に、PC の時間帯での時刻（`Arrival Time`）が出る。この環境の時間帯は UTC である。
+- tshark が読み解けなかった中身（`Data` の層）は、`-x` がなくても、16進で出る。字下げのない16進の表示の行（位置は、中身の先頭から）と、字下げされた `Data: …` の行の2つである。
+
+`-x` を足したとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -2 -Y "frame.number in {1}" -V -x
+```
+
+```text
+Data (15 bytes)
+    Data: 545001000100fd73656e736f722d41
+    [Length: 15]
+
+0000  02 00 0a 00 00 01 02 00 0a 00 00 02 08 00 45 00   ..............E.
+0010  00 2b 00 01 40 00 40 11 26 bf 0a 00 00 02 0a 00   .+..@.@.&.......
+0020  00 01 9c a4 9c a4 00 17 d2 a4 54 50 01 00 01 00   ..........TP....
+0030  fd 73 65 6e 73 6f 72 2d 41                        .sensor-A
+```
+
+- `Data` の層の中の16進の表示は、なくなる。代わりに、フレーム全体の16進の表示が、最後に付く。位置は、フレームの先頭からである。TOYP の中身は、`0x2a` から始まる。
+
+`-O` で層を選んだとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -2 -Y "frame.number in {1,2}" -O udp
+```
+
+- 選んだ層（UDP）だけ、中身が出る。ほかの層は、見出しの1行だけになる。Frame の層も、見出しの1行だけになる。`Data (15 bytes)` も、見出しだけになる。
+- フレームとフレームの間は、空の行で分かれる。フレームの始まりは、`Frame 番号: ` で始まる行である。
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -Y "frame.number in {4}" -O nosuch,tcp
+```
+
+- 終了コードは 0。ない名前の層（`nosuch`）は、誤りにならない。読み飛ばされる。
+
+`-O frame` と `-x` を一緒に書いたとき（`tcpsizes.pcap` は、M14 の、TCP の接続の後に、読み解けない TCP のデータを入れたキャプチャ。14番は、1,514 バイトのフレーム）：
+
+```text
+tshark -n -r tcpsizes.pcap -2 -Y "frame.number in {14}" -O frame -x
+```
+
+- 終了コードは 0。標準エラー出力は空。標準出力は、7,901 文字（117 行）だった。
+- 中身が出たのは、Frame の層だけだった。ほかの層（`Ethernet II`、`Internet Protocol Version 4`、`Transmission Control Protocol`、`Data (1460 bytes)`）は、見出しの1行だけだった。その後ろに、フレーム全体の16進の表示が付いた。最後の行は、`05e0` で始まる。
+- 試作は、Frame の層の中身を捨てる（設計書の 4.4）。`detail tcpsizes.pcap --frames 14 --hex --layers frame` の `text` は、層の見出しの5行と、16進の表示だけだった。結果は 7,683 文字で、途中で切れなかった（M14）。
+
+`-Y "frame.number in {…}"` で、ない番号を指定したとき：
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -Y "frame.number in {1,2,99}" -T fields -e frame.number
+```
+
+- 終了コードは 0。標準出力は `1`、`2` の2行。ない番号は、何も出ないだけである。
+
+文字の出力と、JSON の出力の長さ：
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4}" -V
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4}" -T json
+```
+
+- `-V` は 4,555 文字、`-T json` は 5,638 文字だった。JSON の出力は、1.2 倍ほど長い。
+
+ほかの層の中に出る `Data`（`icmp.pcap` は、中身が 16 バイトの、ICMP のエコー要求のパケット1個。`make_captures.py` の部品 `ipv4`、`checksum`、`pcap` で作った）：
+
+```text
+tshark -n -r icmp.pcap -2 -Y "frame.number in {1}" -V
+```
+
+標準出力の終わりは、次のとおり。
+
+```text
+    Data (16 bytes)
+
+0000  53 45 43 52 45 54 2d 50 41 53 53 57 4f 52 44 21   SECRET-PASSWORD!
+        Data: 5345435245542d50415353574f524421
+        [Length: 16]
+```
+
+- 読み解けなかった中身の見出し（`Data (16 bytes)`）は、ICMP の層の中に、空白 4 個で字下げされて出る。その下の `Data: …` の行は、空白 8 個で字下げされる。16進の表示の行は、ここでも、行の先頭から出る。
+- 見出しを、行の先頭にあるものだけで見分ける試作では、`--hex` がなくても、`Data: 5345…` の行が結果に出た。字下げがあっても見分ける試作では、出なかった。
+
+パケットのコメント（`commented.pcapng` は、同梱の editcap で、`tcp_retx_rst.pcap` の5番にコメントを付けたもの）：
+
+```text
+editcap -a "5:NOTE-FOR-5" tests/captures/tcp_retx_rst.pcap commented.pcapng
+tshark -n -r commented.pcapng -2 -Y "frame.number in {4,5}" -V
+tshark -n -r commented.pcapng -2 -Y "frame.number in {4,5}" -O tcp
+```
+
+- editcap の終了コードは 0。
+- `-V` では、5番の `Frame 5: …` の行のすぐ前に、行の先頭から始まる `Packet comments` の行と、空白 4 個で字下げされた `NOTE-FOR-5` の行が出た。4番の中身の後ろに続くので、そのまま読むと、4番のものに見える。
+- `-O tcp` では、`Packet comments` の行だけが出て、コメントの文字は出なかった。
+- pcapng では、`Frame` の行の終わりに、` on interface unknown, id 0` が付いた。行の始まり（`Frame 番号: `）は、変わらない。
+- 複数行のコメントは、どの行も字下げされた。コメントで、行の先頭から始まる `Frame` の行は、作れなかった。
+
+16進の表示が2つ出るとき（`detail.pcap` は、HTTP の応答を、2つの TCP のパケット（7番と8番）に分けて入れた、11 パケットのキャプチャ）：
+
+```text
+tshark -n -r detail.pcap -2 -Y "frame.number in {8}" -O http -x
+```
+
+- 16進の表示は、`Frame (155 bytes):` の行の後ろと、`Reassembled TCP (151 bytes):` の行の後ろの、2つ出た。どちらも、位置は `0000` から始まる。
+- 層の中身には、`[2 Reassembled TCP Segments (151 bytes): #7(50), #8(101)]` の行が出た。`-V` では、その下に、つなぎ直した中身を16進で書いた行（`[Reassembled TCP Data` で始まる）も出る。
+
+そのほか：
+
+- 中身が 1,400 バイトの、読み解けない UDP のパケット（`big_udp.pcap`）の `-V` は、9,216 文字だった。`Data` の行は、`Data [truncated]: …` という形になった。
+- 層の中身の文字の中の制御文字は、`\x1B`、`\x1C` という文字で出る（`injection.pcap` の4番）。
+- 読み解けた層の中でも、値が16進で出ることがある。`ctrl.pcap`（M4）の4番（MQTT の PUBLISH）を、`-n -r ctrl.pcap -2 -Y "mqtt.msgtype == 3" -O mqtt` で出すと、本文（`hi` の2文字）は、`Message: 6869` と出た。
+
+## M7 誤りのときの、終了コードとメッセージ
+
+どれも、`-n -r <キャプチャ> -2 [-Y <条件>] -T fields -e frame.number` の形で動かした。
+
+| 起こしたこと | 引数（上の形と違うところ） | 終了コード | 標準エラー出力 |
+| --- | --- | --- | --- |
+| 条件が途中で終わっている | `-Y "tcp.port =="` | 4 | `tshark: Unexpected end of filter expression.` |
+| 条件に、tshark にないフィールド | `-Y "nosuch.field"` | 4 | `tshark: "nosuch.field" is neither a field nor a protocol name.` と、場所を示す2行 |
+| Lua ディセクタなしで、そのフィールドを条件に書く | `-r tests/captures/toyp.pcap -Y "toyp.type == 1"` | 4 | `tshark: Constant expression is invalid.` と、場所を示す2行 |
+| `-e` に、tshark にないフィールド | `-e nosuch.field` を足す | 1 | `tshark: Some fields aren't valid:` と、タブの後ろに `nosuch.field` |
+| キャプチャがない | `-r tests/captures/none.pcap` | 3 | `tshark: The file "tests/captures/none.pcap" doesn't exist.` |
+| キャプチャでないファイル | `-r run.py`（Python のファイル） | 3 | `tshark: The file "run.py" isn't a capture file in a format TShark understands.` |
+| キャプチャの場所に、フォルダ | `-r tests/captures` | 3 | `tshark: "tests/captures" is a directory (folder), not a file.` |
+| 途中で切れたキャプチャ | `-r cut.pcap`（`tcp_normal.pcap` の最後の 20 バイトを落としたもの） | 2 | `tshark: The file "cut.pcap" appears to have been cut short in the middle of a packet.` |
+| パケットが 0 個のキャプチャ | `-r empty.pcap` | 0 | 空（標準出力も空） |
+
+- 終了コードが 1、3、4 のとき、標準出力は空だった。
+- 途中で切れたキャプチャ（終了コード 2）では、標準出力に、読めたところまでの 125 行が出た。概観の統計と、詳細でも、途中までが出てから、終了コード 2 で終わった。
+- 条件の誤り（終了コード 4）と、「合うパケットが 0 個」（終了コード 0 で、標準出力が空）は、終了コードで見分けられる。
+- キャプチャがないときは、概観の引数（`-n -r tests/captures/none.pcap -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note`）でも、終了コード 3 で、同じメッセージだった。だから、スクリプトが先にファイルを確かめなくても、tshark のメッセージで分かる。
+
+条件の中の `"` が失われたとき（シェルが引数を変えてしまうことを考えて、確かめた。どれも、`-n -r tests/captures/tcp_normal.pcap -2 -Y <条件> -T fields -e frame.number`）：
+
+| 条件 | 終了コード | 結果 |
+| --- | --- | --- |
+| `http.request.uri contains "/status?n=01"` | 0 | 標準出力は `4` の1行 |
+| `http.request.uri contains /status?n=01`（`"` が2つともない） | 4 | `tshark: "/" was unexpected in this context.` |
+| `http.request.uri contains /status?n=01"`（前の `"` がない） | 4 | 同じ |
+| `http.request.uri contains "/status?n=01`（後ろの `"` がない） | 4 | `tshark: The final quote was missing from a quoted string.` |
+| `http.request.method == GET`（`"` が2つともない） | 0 | 標準出力は 40 行。`"GET"` と書いたときと同じ |
+
+- 1つ目の条件は、`"` が1つでも失われると、tshark が断る。条件がそのまま届いたかを確かめるテストに、使える。
+- 最後の条件は、`"` が失われても、同じ結果になる。テストには、使えない。
+
+`"` が失われても、tshark が断らないとき（`-n -r tests/captures/toyp.pcap -2 -Y <条件> -T fields -e frame.number`。`toyp.pcap` の9番の中身は、`5450090006dead` である）：
+
+| 条件 | 終了コード | 結果 |
+| --- | --- | --- |
+| `frame contains "dead"` | 0 | 標準出力は空。文字列 `dead` を含むパケットは、ない |
+| `frame contains dead`（`"` が2つともない） | 0 | 標準出力は `9` の1行。tshark は、`dead` を、バイトの並び `de ad` として読んだ |
+
+- `"` が失われると、断られずに、条件の意味が変わることがある。終了コードでは、分からない。
+
+`"` の前に `\` が付いたまま届いたとき（古い PowerShell のための書き方（設計書の 7.1）を、bash で使うと、こうなる）：
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y 'http.request.uri contains \"/status?n=01\"' -T fields -e frame.number
+```
+
+- 終了コードは 4。標準エラー出力は、`tshark: "\" was unexpected in this context.` と、場所を示す2行だった。
+- bash から、試作を `list tests/captures/tcp_normal.pcap --filter 'http.request.uri contains \"/status\"'` の形で動かした。F13（終了コード 2）になった。`tshark.args` の条件には、`\` が付いたままだった。
+
+## M8 Decode As（`-d`）
+
+```text
+tshark -n -r tests/captures/tcp_retx_rst.pcap -2 -Y "frame.number == 4" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+tshark -n -r tests/captures/tcp_retx_rst.pcap -d "tcp.port==12345,mqtt" -2 -Y "frame.number == 4" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info -e mqtt.clientid
+```
+
+- `-d` がないとき：`4	TCP	49153 → 12345 [PSH, ACK] Seq=1 Ack=1 Win=64240 Len=18`。
+- `-d` があるとき：`4	MQTT	Connect Command	dev1`。12345 番の中身が、MQTT として読まれる。
+- 概観（M3 のコマンドに `-d "tcp.port==12345,mqtt"` を足す）では、階層の表に `mqtt frames:1` が出る。
+
+誤った指定（どれも、`-n -r tests/captures/tcp_retx_rst.pcap -d <指定> -2 -T fields -e frame.number`）：
+
+| 指定 | 終了コード | 標準エラー出力 |
+| --- | --- | --- |
+| `tcp.port==12345,nosuchproto` | 1 | `tshark: Unknown protocol -- "nosuchproto"` で始まり、使えるプロトコルの一覧が続く。全部で 11,040 文字 |
+| `bogus` | 1 | `tshark: Parameter "bogus" doesn't follow the template "<layer_type>==<selector>,<decode_as_protocol>"` で始まり、一覧が続く。全部で 23,245 文字 |
+| `tcp.port==abc,http` | 1 | `tshark: Invalid selector number "abc"` |
+
+- `-d` は、何回でも書ける（M9 の、2つ書いたコマンド）。
+- 注意：HTTP は、どのポートでも、tshark が中身から見分けて、HTTP として読む。Decode As のテストのデータには、使えない。そこで、MQTT を使った。
+
+## M9 Lua ディセクタ（`-X lua_script:`）
+
+Lua ディセクタは、設計書の 9.3 の `toyp.lua` である。名前に空白と日本語のあるフォルダ（`lua 日本語/`）に置いた。root でないユーザーとして動かした。
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X "lua_script:lua 日本語/toyp.lua" -2 -Y "toyp.type == 3 || toyp.temp < 0 || frame.number == 9" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info -e toyp.seq -e toyp.temp -e toyp.code
+```
+
+終了コードは 0。標準エラー出力は空。標準出力は、次の3行。
+
+```text
+5	TOYP	REPORT seq=3	3	-15	
+6	TOYP	ERROR seq=3	3		1
+9	TOYP	UNKNOWN seq=6	6		
+```
+
+- 空白と日本語のある場所からも、読み込める。
+- Lua ディセクタが作ったフィールド（`toyp.type` など）を、条件にも、列にも使える。
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X "lua_script:lua 日本語/toyp.lua" -q -z io,phs
+```
+
+- 階層は、`eth`、`ip`、`udp`、`_ws.lua.fake`、`toyp` の順に深くなり、どれも `frames:9` である。`_ws.lua.fake` は、tshark が入れる層である。
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X "lua_script:lua 日本語/toyp.lua" -2 -Y "frame.number in {9}" -O toyp
+```
+
+- 標準出力の最後は、`TOYP Test Protocol`、`    Magic: TP`、`    Type: Unknown (9)`、`    Sequence: 6` である。
+
+読み込めないとき（どれも、`-n -r tests/captures/toyp.pcap -X lua_script:<ファイル> -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info`）：
+
+| ファイル | 終了コード | 標準出力 | 標準エラー出力 |
+| --- | --- | --- | --- |
+| 書き方の誤り（`local x = (` と `function` の2行） | 0 | `1	UDP	40100 → 40100 Len=15` | `tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>` |
+| 読み込みの途中で誤りを起こす（`error("boom while loading")`） | 0 | 同じ | `tshark: Lua: Error during loading:` と、誤りの中身と場所の4行 |
+| でたらめなバイト | 0 | 同じ | `tshark: Lua: syntax error: garbage.lua:1: unexpected symbol near char(248)`（試作を通して確かめた） |
+| ないファイル | 0 | 同じ | `tshark: The file "none.lua" doesn't exist.` |
+| 読む権限のないファイル（`chmod 000`） | 0 | 同じ | `tshark: You don't have permission to read the file "noperm.lua".` |
+| 空のファイル | 0 | 同じ | 空 |
+| フォルダ | 0 | 同じ | 空 |
+
+- Lua ディセクタを読み込めなくても、tshark は終了コード 0 で終わり、独自のプロトコルを読まないままの結果を出す。
+- Lua の誤りのメッセージは、`tshark: Lua: ` で始まる。
+- ないファイルと、読めないファイルのメッセージは、`tshark: Lua: ` で始まらない。終了コードも 0 である。フォルダでは、メッセージも出ない。
+- Python の `open(場所, "rb")` は、この3つのどれでも、誤り（`OSError` の仲間）になる。ないファイルは `FileNotFoundError`、読めないファイルは `PermissionError`、フォルダは `IsADirectoryError` だった。`os.path.isfile` は、読めないファイルでも `True` を返すので、見分けられない。
+
+同じ Lua ディセクタを、2回渡したとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X lua_script:tests/captures/toyp.lua -X lua_script:tests/captures/toyp.lua -2 -Y frame.number==1 -T fields -e frame.number -e _ws.col.protocol
+```
+
+- 終了コードは 0。標準出力は `1	TOYP`。標準エラー出力は、`tshark: Lua: Error during loading:` と、`Proto_new: there cannot be two protocols with the same description` を含む行だった。2回目の読み込みが、誤りになる。
+
+`-d` と `-X` を、2つずつ書いたとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -d "tcp.port==12345,mqtt" -d "udp.port==40101,dns" -X "lua_script:lua 日本語/toyp.lua" -X lua_script:empty.lua -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+```
+
+- 終了コードは 0。標準出力は `1	TOYP	REPORT seq=1`。
+
+root のまま動かしたとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X "lua_script:lua 日本語/toyp.lua" -2 -Y "frame.number == 1" -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+```
+
+- 終了コードは 0。標準出力は `1	UDP	40100 → 40100 Len=15`。標準エラー出力は、M1 の注意の1行だけ。Lua ディセクタは、何も言わずに、読み込まれない。
+
+ユーザーとグループの組み合わせ（`unshare -U` の `--map-user` と `--map-group` で、番号を変えて、次のコマンドを動かした）：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X lua_script:tests/captures/toyp.lua -2 -Y frame.number==1 -T fields -e frame.number -e _ws.col.protocol -e _ws.col.info
+```
+
+| ユーザーの番号 | グループの番号 | 標準出力 | 標準エラー出力 |
+| --- | --- | --- | --- |
+| 1000 | 1000 | `1	TOYP	REPORT seq=1` | 空 |
+| 65534（`unshare -U` だけ） | 65534 | `1	TOYP	REPORT seq=1` | 空 |
+| 1000 | 0（root のグループ） | `1	UDP	40100 → 40100 Len=15` | `Running as user "ubuntu" and group "root". This could be dangerous.` |
+| 0（root のユーザー） | 1000 | `1	UDP	40100 → 40100 Len=15` | `Running as user "root" and group "ubuntu". This could be dangerous.` |
+| 0 | 0 | `1	UDP	40100 → 40100 Len=15` | `Running as user "root" and group "root". This could be dangerous.` |
+
+- 終了コードは、どれも 0。
+- ユーザーかグループのどちらかが root だと、tshark は、Lua ディセクタを読み込まない。標準エラー出力の注意の1行は、Lua のことには触れない。
+
+Lua ディセクタが `print` で標準出力に書くときと、パケットを読んでいる途中で誤りを起こすときの出方は、M4 と M3 にある。
+
+## M10 利用者の値が、オプションにならないこと
+
+利用者の値が `-` で始まっていても、値を取るオプションの後ろにあれば、tshark は、値として読む。
+
+| 引数（`-n -r tests/captures/tcp_retx_rst.pcap` の後ろ） | 終了コード | 標準エラー出力 |
+| --- | --- | --- |
+| `-2 -T fields -e frame.number -e -V` | 1 | `tshark: Some fields aren't valid:` と `-V`（フィールドの名前として読まれた） |
+| `-2 -Y -x -T fields -e frame.number` | 4 | `tshark: Constant expression is invalid.`（条件として読まれた） |
+| `-2 -Y frame.number==4 -O -x` | 0 | 空（層の名前として読まれた。16進の表示は出ない） |
+| `-d -V` | 1 | `tshark: Parameter "-V" doesn't follow the template …`（Decode As の指定として読まれた） |
+
+## M11 時間切れで止めること
+
+1,400 バイトの UDP のパケットを 14,585 個入れた、21,264,954 バイトのキャプチャ（`large.pcap`）を作った。Python から、次の形で動かした。
+
+```python
+subprocess.run(["tshark", "-n", "-2", "-r", "large.pcap", "-T", "fields", "-e", "frame.number"],
+               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+               encoding="utf-8", errors="replace", env=..., timeout=0.3)
+```
+
+- `timeout=0.3` のとき：0.31 秒で、`subprocess.TimeoutExpired` が起きた。その 0.3 秒後に `pgrep -x tshark` で見ると、tshark のプロセスは残っていなかった。
+- `timeout=60` のとき：0.57 秒で終わった。終了コードは 0、標準出力は 14,585 行。
+- 条件を絞っても、かかる時間は、ほとんど変わらなかった。一覧の引数（`-n -r large.pcap -2 [-Y <条件>] -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info`）を、7回ずつ動かした。条件がないとき（14,585 行）は 0.65〜0.75 秒、`-Y "frame.number == 5"`（1行）は 0.61〜0.75 秒、`-Y "udp.port == 9"`（0行）は 0.59〜0.90 秒だった。tshark は、条件があっても、キャプチャを最後まで読む。
+- 試作で、時間の上限を 0.001 秒にして `overview` を動かすと、`tshark --version` の段階で時間切れになり、終了コード 1 の結果が返った。
+- 試作は、`tshark --version` にも、キャプチャを読む tshark にも、同じ `timeout=90` を渡す。`subprocess.run` を差し替えて記録すると、2回とも 90 だった。
+
+## M12 uv の動かし方と、作られるもの
+
+スキルのフォルダの写し（`skill/`）と、キャプチャを1つ置いた作業フォルダ（`work/`）を作った。動かす前と後で、2つのフォルダの中身の一覧を比べた。
+
+```text
+cd work
+uv run --no-project ../skill/scripts/wireshark_analysis.py check
+uv run --no-project ../skill/scripts/wireshark_analysis.py overview tcp_retx_rst.pcap
+```
+
+- どちらも、終了コードは 0。標準出力は、JSON の1行だった。標準エラー出力は、空だった。
+- 動かす前と後で、2つのフォルダの中身の一覧は、同じだった。`--no-project` の形は、スキルのフォルダと作業フォルダに、何も作らない。
+- uv は、PC にある Python（`/usr/local/bin/python3`、3.13.18）を使った。
+- uv は、自分のキャッシュのフォルダには、書き込む。環境変数 `UV_CACHE_DIR` で、空のフォルダをキャッシュに指定して動かすと、その中に、`CACHEDIR.TAG`、`.gitignore`、`.lock`、`interpreter-v4/`（見つけた Python の記録）、`sdists-v9/` ができた。指定しないときのキャッシュは、`~/.cache/uv` である。
+
+作業フォルダに、`3.99` と書いた `.python-version` を置いたとき：
+
+```text
+cd work
+uv run --no-project ../skill/scripts/wireshark_analysis.py check
+uv run --no-project --no-config ../skill/scripts/wireshark_analysis.py check
+```
+
+- 1つ目は、終了コード 2 で、標準出力は空だった。標準エラー出力は、`error: No interpreter found for Python 3.99 in virtual environments, managed installations, or search path` だった。スクリプトは、動かされない。`.python-version` を、作業フォルダの2つ上のフォルダに置いても、同じだった。
+- 2つ目（`--no-config` つき）は、終了コード 0 で、JSON の1行が返った。
+- 環境変数 `UV_PYTHON` に Python の場所を指定すると、`--no-config` がなくても、終了コード 0 だった。
+
+作業フォルダに、`.python-version`（`3.99`）と `pyproject.toml` の両方を置いたとき：
+
+```text
+cd work
+uv run --no-project --no-config ../skill/scripts/wireshark_analysis.py check
+uv run --no-project --no-config ../skill/scripts/wireshark_analysis.py overview tcp_retx_rst.pcap
+```
+
+- どちらも、終了コードは 0。動かす前と後で、2つのフォルダの中身の一覧は、同じだった。
+- `--no-project` を外して、`--no-config` だけにすると、作業フォルダに `.venv` と `uv.lock` が作られた。
+
+スキルのフォルダに `pyproject.toml`（`dependencies = []`）を置いて、`--project` の形で動かしたとき：
+
+```text
+uv run --project ../skillP ../skillP/scripts/wireshark_analysis.py check
+```
+
+- スキルのフォルダに、`.venv` と `uv.lock` が作られた。
+
+`--no-project` も `--project` も付けない形（`uv run スクリプト`）：
+
+- 作業フォルダに `pyproject.toml` があると、作業フォルダに `.venv` と `uv.lock` が作られた。
+- スクリプトの先頭に、依存を書くコメント（PEP 723）を入れると、uv のキャッシュのフォルダ（`~/.cache/uv/environments-v2/`）に、環境が作られた。
+
+## M13 合成のキャプチャ
+
+設計書の 9.2 のとおりに、キャプチャを作るスクリプト `make_captures.py`（Python の標準ライブラリだけ）を書き、5つのキャプチャを作った。
+
+| ファイル | バイト数 | パケットの数 | SHA-256 の先頭 |
+| --- | --- | --- | --- |
+| `tcp_normal.pcap` | 13,540 | 126 | `0ee28e38` |
+| `tcp_retx_rst.pcap` | 566 | 7 | `7974a9b4` |
+| `tcp_connect_fail.pcap` | 484 | 6 | `03cb9afe` |
+| `toyp.pcap` | 634 | 9 | `e56df982` |
+| `injection.pcap` | 1,046 | 9 | `48a7bc9d` |
+
+- 2回作って、バイトが同じになることを確かめた。
+- 設計書の 9.2 の「正解」の表の値は、どれも、試作のスクリプト（M14）か、tshark を直接動かして、確かめた値である。
+- tshark は、チェックサムの誤りも、壊れたパケットも、知らせなかった（`tcp_normal.pcap` の警告は、接続を閉じるときの注意の2件だけ）。
+- 始め、TOYP のポートを UDP の 47000 番にしたところ、tshark は `HCrt` という別のプロトコルとして読み、壊れたパケット（`Malformed Packet`）にした。そこで、tshark が何も割り当てていない番号を選び直した（M17）。
+
+## M14 試作での通しの確かめ
+
+設計書のとおりのスクリプトを、試作として書いた（1ファイル、350 行ほど）。設計書の3章〜5章の例は、どれも、この試作が実際に返したものである。試作は、root でないユーザーとして動かした。
+
+結果の文字数（キャプチャの場所は、`tests/captures/…` の形で渡した。場所が長くなると、その分だけ増える）：
+
+| 動かし方 | 終了コード | 文字数 | 結果 |
+| --- | --- | --- | --- |
+| `check` | 0 | 142 | |
+| `overview tests/captures/tcp_normal.pcap` | 0 | 897 | |
+| `overview tests/captures/tcp_retx_rst.pcap` | 0 | 812 | 設計書の 4.2 の例 |
+| `overview pairs12.pcap`（12 組） | 0 | 1,229 | `pairs` は 10 件（`packets` は 12、11、…、3）。`pairs_omitted` 2、`truncated` は `true` |
+| `overview empty.pcap` | 0 | 402 | `packets` 0、`duration_seconds` 0.0、`link_types` は `[]` |
+| `list tests/captures/tcp_normal.pcap` | 0 | 4,692 | `total` 126、`returned` 50、`next_start` 51 |
+| `list tests/captures/tcp_normal.pcap --limit 200` | 0 | 7,912 | `returned` 89、`truncated` は `true`、`next_start` 90 |
+| `list tests/captures/tcp_normal.pcap --limit 200 --start 90` | 0 | 3,718 | 残りの 37 行。`truncated` は `false` |
+| `list tests/captures/tcp_normal.pcap --start 127` | 0 | 554 | `returned` 0、`truncated` は `false` |
+| `list tests/captures/tcp_normal.pcap --filter "tcp.port == 1"` | 0 | 1,033 | `total` 0。`message` は、0 個のときの注意の文 |
+| `list tests/captures/tcp_connect_fail.pcap --filter "tcp.flags.syn == 1 && tcp.flags.ack == 0" --columns tcp.stream --limit 3` | 0 | 999 | 設計書の 4.3 の例。`total` 5、`returned` 3、`next_start` 4 |
+| `list tests/captures/toyp.pcap --columns udp.payload --limit 1` | 0 | 672 | 足した列の値は `545001000100fd73656e736f722d41` |
+| `detail tests/captures/tcp_normal.pcap --frames 4` | 0 | 4,391 | 全部の層。`text` は 3,896 文字 |
+| `detail tests/captures/tcp_normal.pcap --frames 4 5 7` | 0 | 7,965 | 4番は全部。5番は途中まで。7番は `omitted` |
+| `detail tests/captures/tcp_normal.pcap --frames 4 5 7 8 10 --layers http` | 0 | 5,527 | 5個とも全部 |
+| `detail tests/captures/tcp_normal.pcap --frames 1 2 3 4 5 --layers tcp` | 0 | 7,896 | 1〜3番は全部。4番は途中まで（7 文字）。5番は `omitted` |
+| `detail tests/captures/tcp_normal.pcap --frames 1 2 3 4 5 --layers eth` | 0 | 4,697 | 5個とも全部 |
+| `detail tests/captures/tcp_normal.pcap --frames 4 999` | 0 | — | `not_found` は `[999]` |
+| `detail tests/captures/toyp.pcap --frames 1` | 0 | 2,228 | `text` の最後は `Data (15 bytes)`。16進はない |
+| `detail tests/captures/toyp.pcap --frames 1 --hex` | 0 | 2,584 | `Data: 5450…` の行と、フレーム全体の16進の表示がある |
+| `detail tests/captures/tcp_retx_rst.pcap --frames 4 --layers mqtt --decode-as "tcp.port==12345,mqtt" --hex` | 0 | 1,810 | 設計書の 4.4 の例 |
+| `--decode-as` を 400 個付けた `list` | 2 | 431 | 設計書の F17 |
+
+- 名前に空白と日本語のあるフォルダ（`キャプチャ 日本語/`）に置いたキャプチャでも、`overview`、`list`、`detail` が、同じ結果を返した。
+- `injection.pcap` の `list --filter http.request --columns http.request.uri` は、1行を返した（958 文字）。`info` は 120 文字 ＋ `...[cut 51 chars]`、URI は 120 文字 ＋ `...[cut 31 chars]` だった。標準出力は、JSON の1行のままで、0x1b と 0x1c は、`\u001b`、`\u001c` の形になった。
+- 利用者の設定を置いたときの確かめは、M2 にある。
+- 手引きに書く予定の条件と列（設計書の 7.2 に出てくるもの）を、試作の `list` に渡した。演算子のある条件 7 個と、フィールドの名前 38 個を、どれも `--filter` に渡した。フィールドの名前 38 個は、`--columns` にも渡した。どれも、成功した。
+- 偽の tshark が、内訳 300 行の統計を返すようにして、`overview` を動かした。結果は 3,991 文字で、`protocols` は 66 件、`protocols_omitted` は 234、`truncated` は `true` だった。
+- 設計書の 3.9 の失敗（F1〜F17）は、どれも、試作で起こして確かめた。F5、F6、F8、F14、F15、F16 は、tshark を偽物に差し替えて起こした。F4 は、探す場所を空に差し替えて起こした。F16 の標準エラー出力は、ちょうど 2,000 文字だった。`--decode-as bogus` の F10 では、`tshark_message` の終わりは `...[cut 22744 chars]` だった。
+
+シェルからの動かし方：
+
+- bash で、設計書の 9.5 の形のファイル（`'P' 'S' list 'C' --filter 'http.request.uri contains "/status?n=01"' --columns tcp.stream tcp.len --limit 3` の1行）を作り、`bash run.sh` で動かした。`total` 1、`returned` 1、フレーム番号は 4、`columns` の最後の2つは `tcp.stream` と `tcp.len` で、`message` を JSON として読むと、「条件に合うパケットの一覧です。」に戻った。`tshark.args` の中の、`-Y` のすぐ後ろの値は、`http.request.uri contains "/status?n=01"` で、書いたとおりだった。
+- bash から、設計書の 7.1 の例の形（`--filter 'http.request.uri contains "/status"'`）で動かした。`total` は 40 で、`tshark.args` の条件は、`http.request.uri contains "/status"` のままだった。
+- bash から、古い PowerShell のための書き方（`\"`）で動かすと、F13 になった（M7）。
+- Windows のシェル（Windows PowerShell 5.1、PowerShell 7、Git Bash）からは、動かしていない。設計書の 9.5 の、PowerShell の2つのファイルも、動かしていない。
+
+引数の書き方：
+
+- `--frames 4,5` は、F1 になった（`argument --frames: invalid int value: '4,5'`）。
+- `--columns tcp.stream,tcp.len` は、F10 になった（`tshark_message` は、`tshark: Some fields aren't valid:` と `tcp.stream,tcp.len`）。
+- Python の argparse は、何もしないと、`--lim 3` を `--limit 3` として受け付けた。`allow_abbrev=False` を指定した試作では、F1 になった（`unrecognized arguments`）。
+- `--columns frame.len tcp.len tcp.len _ws.col.Info` では、足された列は `tcp.len` の1つだけで、`length` と `info` の値は、空にならなかった。
+
+1回の結果に入る量：
+
+- `tcp_normal.pcap` の一覧は、8,000 文字に 89 行が入った（上の表）。
+- `--hex` で、フレーム1個の全部が入る大きさを確かめた。キャプチャは、2つ作った。どちらも、`make_captures.py` の部品で作った。
+  - `sizes.pcap`：読み解けない UDP のパケットを、フレームの長さが 242、642、742、842、942、1,042、1,142、1,242、1,342、1,442、1,514 バイトになるように、1個ずつ入れた、11 パケットのキャプチャ。
+  - `tcpsizes.pcap`：TCP の接続の始まり（3パケット）の後に、同じ長さのフレームになる、読み解けない TCP のデータを、1個ずつ入れた、14 パケットのキャプチャ。
+
+  表の数は、結果の文字数である。「切」は、フレームが途中で切れた（`truncated` が `true`）ことを表す。
+
+  UDP のフレーム（`detail sizes.pcap --frames <番号> --hex` と、それに `--layers` を足したもの）：
+
+  | フレームの長さ | `--hex` だけ | `--layers udp` を足す | `--layers frame` を足す |
+  | --- | --- | --- | --- |
+  | 242 バイト | 3,665 | 2,092 | 1,771 |
+  | 642 バイト | 5,518 | 3,945 | 3,624 |
+  | 742 バイト | 5,967 | 4,394 | 4,073 |
+  | 842 バイト | 6,415 | 4,842 | 4,521 |
+  | 942 バイト | 6,864 | 5,291 | 4,970 |
+  | 1,042 バイト | 7,379 | 5,804 | 5,481 |
+  | 1,142 バイト | 7,828 | 6,253 | 5,930 |
+  | 1,242 バイト | 7,994（切） | 6,702 | 6,379 |
+  | 1,342 バイト | 7,988（切） | 7,151 | 6,828 |
+  | 1,442 バイト | 7,979（切） | 7,661 | 7,338 |
+  | 1,514 バイト | 7,974（切） | 7,966 | 7,643 |
+
+  TCP のフレーム（`detail tcpsizes.pcap --frames <番号> --hex` と、それに `--layers` を足したもの）：
+
+  | フレームの長さ | `--hex` だけ | `--layers tcp` を足す | `--layers frame` を足す |
+  | --- | --- | --- | --- |
+  | 242 バイト | 5,186 | 3,613 | 1,807 |
+  | 642 バイト | 7,043 | 5,470 | 3,662 |
+  | 742 バイト | 7,494 | 5,921 | 4,111 |
+  | 842 バイト | 7,944 | 6,371 | 4,560 |
+  | 942 バイト | 7,992（切） | 6,820 | 5,009 |
+  | 1,042 バイト | 7,984（切） | 7,330 | 5,519 |
+  | 1,142 バイト | 7,977（切） | 7,787 | 5,973 |
+  | 1,242 バイト | 7,970（切） | 7,994（切） | 6,422 |
+  | 1,342 バイト | 7,964（切） | 7,988（切） | 6,871 |
+  | 1,442 バイト | 7,955（切） | 7,980（切） | 7,378 |
+  | 1,514 バイト | 7,950（切） | 7,975（切） | 7,683 |
+
+  - 全部の層の中身も出すと（`--hex` だけ）、UDP のフレームは 1,142 バイトまで、TCP のフレームは 842 バイトまでが入った。TCP の層の中身は、UDP の層の中身より、1,500 文字ほど長い。
+  - `--layers frame` を足すと、1,514 バイトのフレームが、UDP でも TCP でも入った。層の見出しと、16進の表示だけが返る（M6）。
+  - `--layers eth` を足したときは、1,442 バイトは入り、1,514 バイトは切れた（UDP も TCP も）。
+  - キャプチャの場所が長いと、入る量が減る。場所を `../work/キャプチャ 日本語/2026-12-07 device log/sizes.pcap` の形にして、確かめた（結果の中で、場所は、UDP のほうが 90 文字、TCP のほうが 93 文字になる）。`--hex` だけでは、UDP の 1,142 バイトは入った（7,908 文字）。TCP は、742 バイトは入り（7,574 文字）、842 バイトは切れた。`--layers udp` の 1,514 バイトは、切れた。`--layers tcp` の 1,142 バイトは、入った（7,867 文字）。`--layers frame` の 1,514 バイトは、どちらも入った（UDP は 7,723 文字、TCP は 7,763 文字）。
+
+- 一覧の1行が 8,000 文字に入らないときを確かめた。`wide.pcap` は、長い日本語の値を持つ HTTP のヘッダーを入れたパケット1個のキャプチャである。`http.*` の列を 11 個足すと、7,348 文字で入った。13 個足すと、F17 になった（`returned` が 0 の成功には、ならない）。
+
+設計書の 9.4 の、引数の並びの表にある4つの形も、そのまま tshark に渡して確かめた。
+
+```text
+tshark -n -r tests/captures/tcp_normal.pcap -2 -q -z io,stat,0 -z io,phs -z conv,ip -z conv,ipv6 -z expert,note
+tshark -n -r tests/captures/tcp_normal.pcap -d tcp.port==12345,mqtt -X lua_script:tests/captures/toyp.lua -2 -Y "tcp.port == 80" -T fields -e frame.number -e frame.time_relative -e _ws.col.def_src -e _ws.col.def_dst -e _ws.col.protocol -e frame.len -e _ws.col.info -e tcp.stream
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4,15}" -V
+tshark -n -r tests/captures/tcp_normal.pcap -2 -Y "frame.number in {4}" -O tcp,http -x
+```
+
+- 4つとも、終了コードは 0。標準エラー出力は空。
+- 1つ目は、統計の 2,280 文字。2つ目は、126 行（1行目は `1	0.000000000	10.0.0.2	10.0.0.1	TCP	62	49152 → 80 [SYN] …`）。3つ目は、4番と 15番の2つのフレームで、8,485 文字。4つ目は、4番のフレームで、3,117 文字。
+
+## M15 テストの書き方の確かめ
+
+設計書の 9.1 の書き方で、テストが書けることを、26 個の試しのテストで確かめた。`unshare -U` を付けて動かすと、`Ran 26 tests … OK` だった。root のまま動かすと、`OK (skipped=2)` だった（飛ばしたのは、実物の tshark に Lua を読ませるテスト2つ）。
+
+- スクリプトを別のプロセスで動かし、標準出力を ASCII の文字として読んで、JSON の1行で、8,000 文字以内であることを確かめる書き方。
+- スクリプトを読み込んで、`main()` を動かし、`contextlib.redirect_stdout` で結果を受ける書き方。
+- `subprocess.run` を差し替えて、古い版（`TShark (Wireshark) 4.0.17 (Git v4.0.17).`）、版を読めない、時間切れ、思わぬ終了コード、思わぬ誤り（`RuntimeError`）を作る書き方。
+- `subprocess.run` を差し替えて、tshark の出力に、作り物の行を混ぜる書き方（一覧の、行でない行。概観の、作り物の見出し。1行だけで 8,000 文字を超える行）。
+- `shutil.which` と `TSHARK_PLACES` を差し替えて、「見つからない」と「作業フォルダにある」を作る書き方。作業フォルダに、本物のファイル `tshark` を置いて確かめる書き方。
+- `subprocess.run` に渡された引数を記録する書き方。記録では、1つ目の引数はリストで、`shell` は渡されておらず、`timeout` は、2回とも 90 だった。
+- スキルのフォルダの写しと作業フォルダの、前と後の中身を比べる書き方。作業フォルダに `.python-version`（`3.99`）を置き、`uv run --no-project --no-config` で動かす書き方。
+- 利用者の設定のファイルを一時フォルダに置き、先に、設定が効くことを tshark で確かめてから、スクリプトを動かす書き方（M2）。
+- `make_captures.py` の部品で、パケットが 0 個のキャプチャと、ICMP のキャプチャを作る書き方。同梱の editcap で、コメントを付けたキャプチャを作る書き方。
+- `make_captures.py` の出すバイトと、置いてあるキャプチャを比べる書き方。
+- `subprocess.run` に渡された環境変数を記録する書き方。記録では、2回とも、`WIRESHARK_CONFIG_DIR` と `HOME` は、存在しないフォルダだった。
+- 一時フォルダの中に、利用者の Lua のフォルダを作って `mine.lua` を置き、環境変数 `HOME` を、その一時フォルダにして動かす書き方。先に、置いた Lua が効くことを、tshark を直接動かして確かめる。その後で、スクリプトの結果が変わらないことと、`--lua` で渡した Lua ディセクタは読まれることと、一時フォルダの中身が変わらないことを確かめる（M2）。
+- 概観の引数の並びを記録する書き方。テストの中で作った、応答のない ICMP のキャプチャで、`warnings` が1件になることを確かめる書き方（M3）。
+- `make_captures.py` の部品 `handshake`、`tcp`、`pcap` で、重複 ACK が続くキャプチャと、1,514 バイトのフレームのキャプチャを、テストの中で作る書き方。偽の tshark に、数字だけが違う警告の行を返させる書き方（M3）。
+- 結果の `tshark.args` から、`-Y` のすぐ後ろの値を取り出して、書いた条件と比べる書き方。
+
+## M16 マニフェストの検証
+
+設計書の 8.1 の2つのマニフェストと、7.1 の先頭を持つ SKILL.md を、作業用のフォルダに置いて、確かめた。
+
+```text
+claude plugin validate --strict .
+```
+
+- 結果は `Validation passed` で、終了コードは 0。
+- 「README がない」と「アイコンがない」という知らせが出た。どちらも、プラグインの公開の窓口に出すときの確かめで、合否には関わらない、と表示された。README は、実装で置く。アイコンは、置かない。
+- `plugin.json` の `description` は 97 文字、SKILL.md の `description` は 143 文字である。
+
+## M17 ポートの割り当てと、フィールドの名前
+
+```text
+tshark -G decodes
+tshark -G fields
+```
+
+- どちらも、終了コードは 0。`-G decodes` は 9,932 行、`-G fields` は 251,575 行。
+- tshark が、プロトコルを割り当てているポート：UDP の 47000 番は `hcrt`、TCP の 9000 番は `s101`、40000 番は `sapni`、80 番と 8080 番は `http`、443 番は `tls`、1883 番は `mqtt`。
+- 割り当てがないことを確かめたポート：12345、40100、49152〜49156。合成のキャプチャは、これらを使う。
+- 設計書の 7.2 に書いたフィールドの名前は、どれも `-G fields` にあった。`frame.time_delta_displayed` と `mqtt.connack.reason_code` も、あった。
+- AI が書きそうな `mqtt.reason_code` と `mqtt.conack.reason_code` は、なかった。
+- 一覧の決まった列に使う `_ws.col.def_src`、`_ws.col.def_dst`、`_ws.col.protocol`、`_ws.col.info` は、あった。
+- 接続の進み具合を表す `tcp.completeness` は、返事のない SYN だけの接続で 1、SYN にリセット（RST,ACK）が返った接続で 37 だった（`tcp_connect_fail.pcap`）。事前調査のレポートの「33」とは違う。手引きには、この数を書かない。
+
+1つ前のパケットからの時間（`can.pcap` は、CAN の ID 0x123 と 0x124 のフレームが、10 ミリ秒ごとに、かわるがわる出る、6 フレームのキャプチャ。リンクの種類は SocketCAN（227）。pcap の形を、じかに書いて作った）：
+
+```text
+tshark -n -r can.pcap -2 -Y "can.id == 0x123" -T fields -e frame.number -e frame.time_relative -e frame.time_delta -e frame.time_delta_displayed
+```
+
+終了コードは 0。標準出力は、次の3行だった。
+
+```text
+1	0.000000000	0.000000000	0.000000000
+3	0.020000000	0.010000000	0.020000000
+5	0.040000000	0.010000000	0.020000000
+```
+
+- `frame.time_delta`（3列目）は、条件に合わないフレーム（ID 0x124）も含めた、1つ前のフレームからの時間である。0.01 秒と出る。
+- ID 0x123 の周期（0.02 秒）は、`frame.time_delta_displayed`（4列目）に出る。
+
+MQTT の接続の返事（`mqtt5.pcap` は、1883 番への接続を2つ入れた、10 パケットのキャプチャ。1つ目は MQTT 3.1.1 で、返事の値は 5。2つ目は MQTT 5 で、返事の理由コードは 0x87（135）。どちらも、拒否である。`make_captures.py` の部品で作った）：
+
+```text
+tshark -n -r mqtt5.pcap -2 -Y "mqtt.msgtype == 2" -T fields -e frame.number -e mqtt.conack.val -e mqtt.connack.reason_code
+tshark -n -r mqtt5.pcap -2 -Y "mqtt.conack.val != 0" -T fields -e frame.number
+tshark -n -r mqtt5.pcap -2 -Y "mqtt.connack.reason_code >= 128" -T fields -e frame.number
+```
+
+- 3つとも、終了コードは 0。
+- 1つ目の標準出力は、`5	5	（空）` と `10	（空）	135` の2行だった。MQTT 3.1.1 の返事には `mqtt.conack.val` だけが、MQTT 5 の返事には `mqtt.connack.reason_code` だけが出る。
+- 2つ目は `5` だけ、3つ目は `10` だけだった。`mqtt.conack.val` だけを見ると、MQTT 5 の拒否を見落とす。
+
+## M18 Python が、動かすファイルを探す順（`shutil.which`）
+
+Python 3.13.18 の標準ライブラリのソースコード（`shutil.py` の `which`）を読んだ。Windows では、動かしていない。
+
+- Windows（`sys.platform == "win32"`）では、探す場所の並びの先頭に、今いるフォルダを入れる（`path.insert(0, curdir)`）。だから、PATH より先に、今いるフォルダが探される。Python 3.11 のソースコードにも、「The current directory takes precedence on Windows.」というコメントがある。
+- Linux では、今いるフォルダは、PATH に入っていなければ、探されない。
+- 試作は、`shutil.which` が返した場所が、今いるフォルダの中にあるときは、それを使わない。`shutil.which` を差し替えたテストと、今いるフォルダに `tshark` という名前のファイルを置いたテストで、確かめた（Linux で）。Windows での動きは、CI で確かめる。
+
+## まだ確かめていないこと（計測の計画）
+
+次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 15章の「計測の計画」は、この節である。確かめたら、この文書に節を足す。
+
+「CI の最初の実行」は、テストと実装をリポジトリに入れて、`.github/workflows/wireshark-analysis-kit.yml` を初めて動かすときである。CI は、Windows（Chocolatey で入る、そのときの最新の Wireshark）と、Linux（Ubuntu 24.04 の 4.2.2）で、同じテストを動かす。表のテストの名前は、設計書の 9.4 のものである。
+
+| まだ確かめていないこと | いつ | どう確かめるか |
+| --- | --- | --- |
+| Windows での、tshark の場所（Chocolatey や公式のインストーラーで入れた後、`C:\Program Files\Wireshark\tshark.exe` にあるか。環境変数 `ProgramW6432` が、そのフォルダを指すか） | CI の最初の実行 | CI の「tshark を使えることを確かめる」の手順が、`check` を動かす。PATH には入れないので、決まった場所から見つかれば、成功する。結果の `tshark.path` を記録する |
+| Windows の、32 ビットの Python から動かしたときの、tshark の場所（`ProgramW6432` が `C:\Program Files` を指すか） | 確かめる予定はない | CI の Python は、64 ビットである。Windows の決まりから決めた（設計書の 3.6）。問題が見つかったら、確かめる |
+| Windows での、作業フォルダにある `tshark.bat` の扱い（Python は、PATH より先に、今いるフォルダを探す。M18） | CI の最初の実行 | `test_fixed_places_are_searched`（作業フォルダに置いた `tshark.bat` が、動かされない） |
+| Windows での、利用者の設定の場所（`%APPDATA%\Wireshark\preferences` か）と、存在しない `WIRESHARK_CONFIG_DIR` の動き（設定が使われないか。フォルダが作られないか） | CI の最初の実行 | `test_user_settings_are_ignored`（先に、設定が効くことを確かめる。場所が違えば、ここで落ちる）、`test_copied_skill_runs_with_uv_and_creates_nothing` |
+| Windows での、tshark の出力の文字コードと行末（UTF-8 か。`\r\n` が `\n` になって届くか） | CI の最初の実行 | `test_list_fixed_columns`（`info` の矢印 → が、正しく届く）、`test_list_counts_come_before_rows`（行の数が合う） |
+| Windows での、tshark の終了コードとメッセージ（M7、M8 と同じか） | CI の最初の実行 | `test_bad_filter_and_field_are_errors`、`test_exit_codes`、`test_decode_as`、`test_failures_explain_what_to_check` |
+| Windows での、空白と日本語のある場所（キャプチャ、Lua ディセクタ） | CI の最初の実行 | `test_paths_with_spaces_and_japanese`、`test_lua_dissector` |
+| Windows での、Lua ディセクタの読み込み（CI のユーザーは、管理者の権限を持つ。読み込まれるか） | CI の最初の実行 | `test_lua_dissector`、`test_broken_lua_is_an_error`。読み込まれなければ、テストが落ちる。そのときは、設計書の 12章の3番と合わせて、仕様書の扱いを利用者に相談する |
+| Windows で、tshark が、利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）。存在しない `WIRESHARK_CONFIG_DIR` で、読み込まれなくなるか | CI の最初の実行 | `test_personal_lua_is_not_loaded`（先に、置いた Lua が効くことを確かめる。場所が違えば、ここで落ちる。その後で、スクリプトの結果が変わらないことを確かめる）。読み込まれてしまうなら、止め方を実測で決めて、設計書の 3.7 と 5.2 に足す |
+| Windows での、時間切れのときに tshark が止まるか | CI の最初の実行 | `test_time_limit`（実物を時間切れにする） |
+| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す |
+| CI の Windows のマシンの、PowerShell 7 の版（7.3 以上か） | CI の最初の実行 | CI の記録で、版を見る。ここに記録する。7.3 より古ければ、設計書の 7.1 の表のとおり、`\"` の書き方のファイルを使うように、テストを直す |
+| Windows に、editcap が tshark と同じフォルダに入るか | CI の最初の実行 | `test_detail_returns_layers`（editcap で、コメントを付けたキャプチャを作る） |
+| tshark の新しい版での動き（4.4、4.6。版の表示、`_ws.col.*` の名前、統計の形と出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数） | CI の最初の実行（Windows に入る版）。その版を、ここに記録する | 全部のテスト。落ちたテストが、版の違いを示す。統計の出る順は、`test_overview_facts` と `test_overview_warnings` で分かる（順が変わって、表が空になれば、落ちる） |
+| tshark 4.4 と 4.6 のうち、CI に入らなかった版と、5.0 | その版が、CI か利用者の PC に入ったとき | 同じテストを、その版で動かす。5.0 は、まだ出ていなければ、出たときに確かめる |
+| tshark の版による、Lua の違い（ここで確かめたのは Lua 5.2.4。新しい版の tshark は、別の版の Lua を持つ） | CI の最初の実行 | `test_lua_dissector`。`toyp.lua` は、Lua の版で変わる書き方を使っていない。`tshark --version` の出力の Lua の版を、ここに記録する |
+| CI の定義そのもの（`apt-get` と `choco` の手順、`setup-python`、`setup-uv`） | CI の最初の実行 | 2つのジョブが、どちらも通ることを見る。Linux のジョブで、Lua を読ませるテスト3つが飛ばされていないことも、記録で見る |
+| Windows での、Git の取り出しで、キャプチャのバイトが変わらないか | CI の最初の実行 | `test_captures_match_the_generator` |
+| `uv run --no-project --no-config` が、利用者の Windows の PC で、どの Python を使うか。Python がない PC で、uv が Python を取ってくるか | 0.1.0 を出す前。Windows の PC で、手で | `uv run --no-project --no-config … check` を動かし、成功するかを見る |
+| GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` と `overview` が動くことを見る |
+| GitHub Copilot CLI が、シェルの出力をどこまで受け取るか。コマンドを何秒で止めるか | 0.1.0 を出す前。手で（AI を動かす試験と一緒に） | `list --limit 200`（8,000 文字に近い結果）が、切られずに AI に届くかを見る。時間は、大きいキャプチャを作って `overview` を動かし、90 秒より前に CLI が止めないかを見る |
+| Claude Code での、プラグインの読み込みと、スキルの実行（ここで確かめたのは、`validate` だけ） | 0.1.0 を出す前。手で | `claude plugin install` で入れ、同じことを見る |
+| AI のふるまい（手引きを選ぶ、数をそのまま使う、仕様書にないことを補わない、指示のような文字列に従わない） | 0.1.0 を出す前と、SKILL.md か手引きを変えたとき。手で | 設計書の 9.7 の5つの試験を、両方の CLI で動かす |
+| Modbus/TCP、CoAP、CAN の実際のやり取りでの、手引きの条件の働き（確かめたのは、フィールドの名前があることと、条件が受け付けられることだけ） | 手引きを使って、実際のキャプチャを調べたとき | 利用で問題が見つかったら、仕様書の 13章の進め方で、キャプチャと手引きを足す |
+| 古い版の Python（3.13 より前）での動き | 確かめる予定はない | 仕様書は、Python の版を決めていない。問題が見つかったら、CI に足す |
+| macOS | 確かめる予定はない | README に、確かめていないと書く（REQ-012） |
