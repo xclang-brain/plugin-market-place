@@ -1081,7 +1081,7 @@ Python 3.13.18 の標準ライブラリのソースコード（`shutil.py` の `
 | Windows での、Lua ディセクタの読み込み（CI のユーザーは、管理者の権限を持つ。読み込まれるか） | CI の最初の実行 | `test_lua_dissector`、`test_broken_lua_is_an_error`。読み込まれなければ、テストが落ちる。そのときは、設計書の 12章の3番と合わせて、仕様書の扱いを利用者に相談する |
 | Windows で、tshark が、利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）。存在しない `WIRESHARK_CONFIG_DIR` で、読み込まれなくなるか | CI の最初の実行 | `test_personal_lua_is_not_loaded`（先に、置いた Lua が効くことを確かめる。場所が違えば、ここで落ちる。その後で、スクリプトの結果が変わらないことを確かめる）。読み込まれてしまうなら、止め方を実測で決めて、設計書の 3.7 と 5.2 に足す |
 | Windows での、時間切れのときに tshark が止まるか | CI の最初の実行 | `test_time_limit`（実物を時間切れにする） |
-| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す |
+| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す |
 | CI の Windows のマシンの、PowerShell 7 の版（7.3 以上か） | CI の最初の実行 | CI の記録で、版を見る。ここに記録する。7.3 より古ければ、設計書の 7.1 の表のとおり、`\"` の書き方のファイルを使うように、テストを直す |
 | Windows に、editcap が tshark と同じフォルダに入るか | CI の最初の実行 | `test_detail_returns_layers`（editcap で、コメントを付けたキャプチャを作る） |
 | tshark の新しい版での動き（4.4、4.6。版の表示、`_ws.col.*` の名前、統計の形と出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数） | CI の最初の実行（Windows に入る版）。その版を、ここに記録する | 全部のテスト。落ちたテストが、版の違いを示す。統計の出る順は、`test_overview_facts` と `test_overview_warnings` で分かる（順が変わって、表が空になれば、落ちる） |
