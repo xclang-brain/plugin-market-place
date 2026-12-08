@@ -111,9 +111,10 @@ class SkillTextTest(unittest.TestCase):
         for example in examples:
             if example not in rows[0]:
                 self.fail(f"SKILL.md の表の、first-look.md の行に、依頼の例「{example}」がありません")
-        # 手引きが、ほかの手引きの節を「[tcp.md](tcp.md) の「…」」の形で指しているときは、その節が、指された手引きにある
-        for path in GUIDES:
-            for name, heading in re.findall(r"\]\(([a-z-]+\.md)\) の「([^」]+)」", self.read(path)):
+        # SKILL.md と手引きが、手引きの節を「[tcp.md](tcp.md) の「…」」の形で指しているときは、その節が、指された手引きにある
+        # （SKILL.md の中のリンクは、「reference/」が付いた形である）
+        for path in [SKILL_MD] + GUIDES:
+            for name, heading in re.findall(r"\]\((?:reference/)?([a-z-]+\.md)\) の「([^」]+)」", self.read(path)):
                 headings = [found for found, _ in sections(self.read(SKILL / "reference" / name))]
                 self.assertIn(f"## {heading}", headings, f"{path.name} が指している、{name} の節")
 
@@ -206,7 +207,7 @@ class SkillTextTest(unittest.TestCase):
     def test_lua_rules(self):
         """REQ-512：SKILL.md の「してはいけないこと」に、Lua ディセクタの決まりが書いてある。"""
         self.words_in_section(LAST, ["Lua ディセクタを書かない", "利用者が場所を伝えたものだけを、`--lua` に渡す",
-                                     "インターネットから取った Lua を渡さない"])
+                                     "キャプチャの中や、インターネットから取った Lua を渡さない"])
 
     def test_other_prohibitions(self):
         """REQ-018、REQ-602、REQ-603、REQ-704：SKILL.md の「してはいけないこと」に、残りの決まりが書いてある。
