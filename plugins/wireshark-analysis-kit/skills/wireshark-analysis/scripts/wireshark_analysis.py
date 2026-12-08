@@ -69,6 +69,7 @@ TSHARK_FAILED = {
     4: "tshark が、条件（表示フィルタ）を受け付けませんでした。書き方の誤りか、tshark にないフィールドの名前です。"
        "tshark のメッセージを見て、条件を直してください。独自のプロトコルのフィールドは、--lua を付けたときだけ使えます。",
 }
+TSHARK_FAILED[14] = TSHARK_FAILED[2]  # tshark 4.6 は、キャプチャを最後まで読めなかったときの終了コードを、2 から 14 に変えた
 
 USAGE = "使い方：check ｜ overview キャプチャ ｜ list キャプチャ [--filter 条件] ｜ detail キャプチャ --frames 番号"
 
@@ -270,6 +271,10 @@ def do_overview(tshark, options):
                 key = (section, cut(re.sub(r"\b\d+\b", "N", " ".join(row.group(2).split()))))
                 counts[key] = counts.get(key, 0) + int(row.group(1))
     protocols = tables["Protocol Hierarchy Statistics"]
+    # tshark 4.6 は、いちばん外に、どのパケットにもある frame の層を出す。4.2 と 4.4 は、出さない。
+    # どの版でも同じ結果になるように、いちばん外が frame の1つだけのときは、それを外して、深さを1つずつ浅くする
+    if [protocol["name"] for protocol in protocols if protocol["depth"] == 0] == ["frame"]:
+        protocols = [dict(protocol, depth=protocol["depth"] - 1) for protocol in protocols[1:]]
     outermost = [protocol for protocol in protocols if protocol["depth"] == 0]
     pairs = sorted(tables["IPv4 Conversations"] + tables["IPv6 Conversations"],
                    key=lambda pair: pair["packets"], reverse=True)

@@ -400,12 +400,15 @@ class CommonTest(unittest.TestCase):
     def test_runs_from_the_shell(self):
         """REQ-015：シェルから動かしても、条件がそのまま届き、結果の文字が化けない。"""
         # 条件は2つ。どちらも、合うのは4番のパケットだけである。
+        # どちらにも、frame.number == 4 を付ける。tshark 4.4 からは、HTTP の応答のパケットにも、
+        # 要求の URI（http.request.uri）が付く。付けないと、1つ目の条件に、応答の5番も合う（実測の記録の M20）。
         # どちらも、演算子の前後に空白を入れて書く（設計書の 7.1 の書き方）。" で囲んだ値は、/ で始まる。
         # Git Bash は、/ で始まる値を書き換える。ただし、引数の中で、初めの / より前に空白があるか、
         # 引数に ? があれば、書き換えない見込みである（実測の記録の M19）。
         # 1つ目は、空白と ? の両方を持つ。2つ目は、? を持たない。書き換えを防ぐのは、空白だけである。
         # 2つ目も通れば、空白を入れる書き方だけで足りると分かる
-        conditions = ('http.request.uri == "/status?n=01"', 'frame.number == 4 && http.request.uri.path == "/status"')
+        conditions = ('frame.number == 4 && http.request.uri == "/status?n=01"',
+                      'frame.number == 4 && http.request.uri.path == "/status"')
         # ファイルに書く1行（設計書の 9.5）。場所と条件は、'…' で囲む
         form = "'%s' '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
         places = (sys.executable, SCRIPT, NORMAL)
@@ -468,6 +471,18 @@ class CommonTest(unittest.TestCase):
         # 偽物は、標準エラー出力に boom と改行を書く。tshark_message では、前後の空白と改行を取り除く（設計書の 3.3）
         self.assertEqual(results["F14"]["tshark_message"], "boom")
         self.assertIsNone(results["F5"]["tshark"]["version"])
+        # tshark 4.6 は、キャプチャを最後まで読めなかったときの終了コードを、2 から 14 に変えた（実測の記録の M20）。
+        # どちらも、F11 である。途中までの行が出ていても、返さない
+        for returncode in (2, 14):
+            with self.subTest(returncode=returncode):
+                patch, calls = fake_tshark(
+                    stdout="1\t0.000000000\t10.0.0.2\t10.0.0.1\tTCP\t60\tinfo\n", returncode=returncode,
+                    stderr='tshark: The file "cut.pcap" appears to have been cut short in the middle of a packet.\n')
+                with patch:
+                    result = failure("F11", run_main("list", NORMAL))
+                self.assertIn("取り直す", result["message"])
+                self.assertIn("cut short", result["tshark_message"])
+                self.assertNotIn("rows", result)
         # tshark が落ちたとき（終了コードが負）も、F14 である。途中までの出力を、成功として返さない（設計書の 3.7）
         patch, calls = fake_tshark(stdout="1\t0.000000000\t10.0.0.2\t10.0.0.1\tTCP\t60\tinfo\n", stderr="boom",
                                    returncode=-11)
@@ -710,6 +725,45 @@ class OverviewTest(unittest.TestCase):
         # 階層の深さ（depth）は、いちばん外の層が 0 で、1つ内に入るごとに 1 増える
         result = success(run("overview", NORMAL))
         self.assertEqual([p["depth"] for p in result["protocols"]], [0, 1, 2, 3, 4])
+
+    def test_overview_drops_the_frame_layer(self):
+        """REQ-201：tshark 4.6 は、内訳のいちばん外に frame の層を出す。どの版でも、同じ結果を返す。"""
+        # tshark 4.6 の内訳の形（実測の記録の M20）。4.2 と 4.4 には、frame の行がなく、eth がいちばん外である。
+        # 2つ目のリンクの種類（can）も入れて、frame の下の層が、どれも、いちばん外になることを見る
+        phs = """
+===================================================================
+Protocol Hierarchy Statistics
+Filter:
+
+frame                                    frames:10 bytes:700
+  eth                                    frames:7 bytes:532
+    ip                                   frames:7 bytes:532
+      udp                                frames:7 bytes:532
+        data                             frames:7 bytes:532
+  can                                    frames:3 bytes:168
+    data                                 frames:3 bytes:168
+===================================================================
+"""
+        patch, calls = fake_tshark(stdout=phs)
+        with patch:
+            result = success(run_main("overview", NORMAL))
+        self.assertEqual(result["packets"], 10)
+        self.assertEqual(result["link_types"], ["eth", "can"])
+        self.assertEqual([(p["depth"], p["name"], p["packets"]) for p in result["protocols"]],
+                         [(0, "eth", 7), (1, "ip", 7), (2, "udp", 7), (3, "data", 7), (0, "can", 3), (1, "data", 3)])
+        self.assertEqual((result["protocols_omitted"], result["truncated"]), (0, False))
+        # frame の層を外すのは、いちばん外が frame の1つだけのときである。
+        # いちばん外に、ほかの層も並んでいるときは、外さない（frame という名前の層を、勝手に消さない）
+        lines = phs.split("\n")
+        rows = [n for n, line in enumerate(lines) if "frames:3 " in line]  # can の行と、その下の data の行
+        for n in rows:
+            lines[n] = lines[n][2:]  # 字下げを、空白2個分（階層1つ分）浅くする
+        patch, calls = fake_tshark(stdout="\n".join(lines))
+        with patch:
+            result = success(run_main("overview", NORMAL))
+        self.assertEqual([(p["depth"], p["name"]) for p in result["protocols"]],
+                         [(0, "frame"), (1, "eth"), (2, "ip"), (3, "udp"), (4, "data"), (0, "can"), (1, "data")])
+        self.assertEqual(result["link_types"], ["frame", "can"])
         # パケットが 0 個のキャプチャも、成功である
         with tempfile.TemporaryDirectory() as tmp:
             result = success(run("overview", write_file(tmp, "empty.pcap", mc.pcap([]))))
@@ -977,7 +1031,9 @@ class ListTest(unittest.TestCase):
         info, uri = result["rows"][0][6:]
         for value in (info, uri):
             self.assertRegex(value, r"^.{120}\.\.\.\[cut \d+ chars\]$")
-        self.assertTrue(uri.endswith("...[cut 31 chars]"), uri)
+        # URI は、tshark 4.2 では 151 文字で出る。tshark 4.4 からは、値の中の \ が、\\ の2文字で出るので、
+        # 152 文字になる（実測の記録の M4、M20）。切った文字数は、31 か 32 である
+        self.assertRegex(uri, r"\.\.\.\[cut 3[12] chars\]$")
         self.assertEqual(len(uri), 137)
         # 送信元、宛先、プロトコルも、文字列の値である。偽の tshark が、どれも 150 文字の行を返すと、同じ形で切る
         cells = ["1", "0.000000000", "s" * 150, "d" * 150, "p" * 150, "60", "info"]

@@ -77,18 +77,20 @@ jobs:
       # tshark は、Linux の root では、Lua ディセクタを読み込まない。スクリプトがそれを断ることは、root で動かしたときだけ、
       # 何も差し替えずに確かめられる。上の手順は root でないので、このテスト1つだけを、root でも動かす
       - name: root で Lua ディセクタを断ることのテスト（Linux）
-        if: runner.os == 'Linux'
+        if: ${{ runner.os == 'Linux' && !cancelled() }}
         working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
         run: >-
           sudo env "PATH=$PATH" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
           python -B -m unittest -v
           tests.test_wireshark_analysis.ProprietaryProtocolTest.test_lua_as_root_is_refused
+      # スキルのテストが落ちても、文書のテストは動かす。落ちたものを、1回の実行で全部見るためである
       - name: 文書のテスト
+        if: ${{ !cancelled() }}
         run: python -m unittest discover -s tests/docs -v
       # SKILL.md が「書かない」と決めた書き方（演算子の前後に空白のない条件）を、Git Bash がどう変えるかを、記録に残す。
       # テストではない。合否には関わらない（実測の記録の、計測の計画）
       - name: 参考：空白のない条件を、Git Bash から渡したときの結果（Windows）
-        if: runner.os == 'Windows'
+        if: ${{ runner.os == 'Windows' && !cancelled() }}
         continue-on-error: true
         shell: bash
         run: >-
