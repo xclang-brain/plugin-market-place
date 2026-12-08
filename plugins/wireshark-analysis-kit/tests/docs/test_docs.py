@@ -24,8 +24,8 @@ REPO_README = REPO / "README.md"
 TRACE = "## 10. 要件の追跡"
 # plugin.json に書く項目（設計書の 8.1）
 MANIFEST_ITEMS = ["$schema", "name", "version", "description", "author", "repository", "license", "keywords"]
-# プラグインに置かないものの名前（フック、エージェント、設定、MCP サーバー）
-NOT_ALLOWED = ["hooks", "agents", "settings.json", "settings.local.json", ".mcp.json", "mcp.json"]
+# プラグインに置かないものの名前（コマンド、フック、エージェント、設定、MCP サーバー）
+NOT_ALLOWED = ["commands", "hooks", "agents", "settings.json", "settings.local.json", ".mcp.json", "mcp.json"]
 
 
 def sections(text):
@@ -106,7 +106,7 @@ class DocsTest(unittest.TestCase):
         """REQ-011、REQ-022：2つのマニフェストは、$schema のほかは同じで、決めた項目だけを持つ。
 
         name は、プラグインのフォルダの名前と同じである。
-        フック、エージェント、設定、MCP サーバーのファイルやフォルダを、プラグインに置いていない。
+        コマンド、フック、エージェント、設定、MCP サーバーのファイルやフォルダを、プラグインに置いていない。
         """
         copilot, claude = [json.loads(self.read(path)) for path in MANIFESTS]
         self.assertEqual(sorted(copilot), sorted(MANIFEST_ITEMS), "plugin.json の項目")

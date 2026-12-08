@@ -2,7 +2,8 @@
 
 確かめることは、設計書（docs/design/design.md）の 9.4 の表にある。
 キャプチャの正解は、設計書の 9.2 にある。
-テストが頼るスクリプトの作り（main、subprocess.run、shutil.which、TSHARK_PLACES、TIME_LIMIT）は、設計書の 9.1 にある。
+テストが頼るスクリプトの作り（main、subprocess.run、shutil.which、TSHARK_PLACES、TIME_LIMIT、runs_as_linux_root）は、
+設計書の 9.1 にある。
 
 動かし方（スキルのフォルダで）：
   python3 -B -m unittest discover -s tests -v
@@ -13,9 +14,11 @@ tshark（4.2 以上）と uv が要る。ないときは、テストは失敗す
 実物では起こしにくいこと（古い版、時間切れなど）だけは、tshark を偽物に差し替えて確かめる。
 
 Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない。
-このときだけ、実物の tshark に Lua を読ませるところを飛ばす。
+スクリプトは、このとき、Lua ディセクタを指定した操作を断る（REQ-515）。
+そこで、root のときだけ、実物の tshark に Lua を読ませるところを飛ばす。
 test_lua_dissector と test_personal_lua_is_not_loaded は全部を、test_broken_lua_is_an_error は一部を飛ばす。
 root の環境では、unshare -U python3 -B -m unittest discover -s tests -v として動かすと、飛ばされない。
+偽の tshark に --lua を渡すところは、スクリプトに「root でない」と答えさせて（as_root）、root でも動かす。
 
 Windows で、PC にないシェルがあるときは、test_runs_from_the_shell が、そのシェルの分を「飛ばした」と記録する。
 """
@@ -74,7 +77,7 @@ FAILURES = {
     "F5": (1, True, True), "F6": (2, True, False), "F7": (2, True, False), "F8": (1, True, False),
     "F9": (2, True, True), "F10": (2, True, True), "F11": (2, True, True), "F12": (2, True, True),
     "F13": (2, True, True), "F14": (1, True, True), "F15": (2, True, False), "F16": (1, True, False),
-    "F17": (2, False, False),
+    "F17": (2, False, False), "F18": (2, True, False),
 }
 
 
@@ -186,6 +189,15 @@ def spy_tshark():
         return real(cmd, **options)
 
     return mock.patch.object(load(SCRIPT).subprocess, "run", spy), calls
+
+
+def as_root(answer):
+    """スクリプトの runs_as_linux_root（設計書の 9.1）を、answer を返すものに差し替える。
+
+    True を渡すと、スクリプトは、Linux の root で動かされていると見る。False を渡すと、root でないと見る。
+    テストを動かす人が root かどうかで、結果が変わらないようにするために使う。
+    """
+    return mock.patch.object(load(SCRIPT), "runs_as_linux_root", lambda: answer)
 
 
 def tshark_path():
@@ -367,10 +379,12 @@ class CommonTest(unittest.TestCase):
     def test_runs_from_the_shell(self):
         """REQ-015：シェルから動かしても、条件がそのまま届き、結果の文字が化けない。"""
         # 条件は2つ。どちらも、合うのは4番のパケットだけである。
-        # 1つ目は、空白と " を持つ（設計書の 7.1 の表の書き方）。
-        # 2つ目は、空白を持たず、" で囲んだ値が / で始まる。Git Bash がこういう値を書き換えるなら、2つ目で分かる。
-        # 1つ目では、分からない。初めの / より前に空白がある引数は、書き換えの対象にならないためである（実測の記録の M19）
-        conditions = ('http.request.uri == "/status?n=01"', 'frame.number==4&&http.request.uri.path=="/status"')
+        # どちらも、演算子の前後に空白を入れて書く（設計書の 7.1 の書き方）。" で囲んだ値は、/ で始まる。
+        # Git Bash は、/ で始まる値を書き換える。ただし、引数の中で、初めの / より前に空白があるか、
+        # 引数に ? があれば、書き換えない見込みである（実測の記録の M19）。
+        # 1つ目は、空白と ? の両方を持つ。2つ目は、? を持たない。書き換えを防ぐのは、空白だけである。
+        # 2つ目も通れば、空白を入れる書き方だけで足りると分かる
+        conditions = ('http.request.uri == "/status?n=01"', 'frame.number == 4 && http.request.uri.path == "/status"')
         # ファイルに書く1行（設計書の 9.5）。場所と条件は、'…' で囲む
         form = "'%s' '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
         places = (sys.executable, SCRIPT, NORMAL)
@@ -612,6 +626,12 @@ class CheckTest(unittest.TestCase):
             # 場所が、作業フォルダからの相対の形（tshark.bat など）で返っても見分けられるように、tmp とつないでから比べる
             self.assertFalse(os.path.samefile(os.path.dirname(os.path.join(tmp, path)), tmp))
             self.assertFalse(os.path.exists(os.path.join(tmp, "ran")))
+            if os.name != "nt":
+                # PATH に、作業フォルダを指すシンボリックリンクを入れても、同じである（実際の場所で比べる。設計書の 3.6）
+                os.symlink(tmp, os.path.join(tmp, "link"))
+                env = dict(os.environ, PATH=os.path.join(tmp, "link") + os.pathsep + os.environ.get("PATH", ""))
+                success(run("check", cwd=tmp, env=env))
+                self.assertFalse(os.path.exists(os.path.join(tmp, "ran")))
 
     def test_install_hint_when_not_found(self):
         """REQ-103：tshark が見つからないときは、OS ごとの入れ方の案内を返す。"""
@@ -1039,7 +1059,8 @@ class ProprietaryProtocolTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             garbage = write_file(tmp, "garbage.lua", bytes(range(248, 256)) * 8)  # でたらめなバイト
             patch, calls = fake_tshark()
-            with patch:
+            # スクリプトは、Linux の root では、--lua を断る（REQ-515）。root でも確かめられるように、root でないと答えさせる
+            with patch, as_root(False):
                 success(run_main("list", TOYP, "--lua", TOYP_LUA, "--lua", garbage))  # 断らずに、tshark に渡す
         self.assertEqual([values_after("-X", cmd) for cmd, options in calls],
                          [[], ["lua_script:" + TOYP_LUA, "lua_script:" + garbage]])
@@ -1063,13 +1084,14 @@ class ProprietaryProtocolTest(unittest.TestCase):
         # 動かしたのは、版の確かめだけ。キャプチャを読む tshark は、動かされない。結果の args も、版の確かめのものである
         self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"], ["--version"]])
         self.assertEqual(result["tshark"]["args"], ["--version"])
+        # ここから後ろは、偽の tshark に --lua を渡す。root でも確かめられるように、スクリプトには、root でないと答えさせる。
         # F9 にするのは、--lua があり、tshark のメッセージに「tshark: Lua: 」で始まる行があるときだけ（設計書の 3.7）。
         # 偽の tshark で、当てはまらない場合を3つ作る。どれも、成功である。
         # 3つ目は、「tshark: Lua: 」が、行の先頭ではなく、途中にある
         for args, message in ((["--lua", TOYP_LUA], "tshark: a note about Lua\n"), ([], "tshark: Lua: note\n"),
                               (["--lua", TOYP_LUA], "note: tshark: Lua: x\n")):
             patch, calls = fake_tshark(stderr=message)
-            with patch:
+            with patch, as_root(False):
                 success(run_main("list", TOYP, *args))
         # 両方が当てはまれば、どの操作でも F9 になる。偽の tshark が、Lua の誤りのメッセージ（実測の記録の M9）を出す。
         # 実物と同じように、終了コードは 0 にしておく。ここは、root でも確かめられる
@@ -1077,17 +1099,61 @@ class ProprietaryProtocolTest(unittest.TestCase):
         for args in (["list", TOYP], ["overview", TOYP], ["detail", TOYP, "--frames", "1"]):
             with self.subTest(args=args):
                 patch, calls = fake_tshark(stderr=lua_error)
-                with patch:
+                with patch, as_root(False):
                     result = failure("F9", run_main(*args, "--lua", TOYP_LUA))
                 self.assertIn("'(' expected", result["tshark_message"])
         # Lua の行が2行目にあり、前にも後ろにも行が続き、終了コードが 0 でなくても、F9 である。
         # Lua の行は、どの行にあっても見つける。終了コードより先に見る（設計書の 3.7）。
         # 偽物の終了コードは、99 にする。終了コードを先に見る誤りがあれば、F14（終了コード 1）になるので、見分けられる
         patch, calls = fake_tshark(stderr="tshark: note\n" + lua_error + "tshark: last\n", returncode=99)
-        with patch:
+        with patch, as_root(False):
             result = failure("F9", run_main("list", TOYP, "--lua", TOYP_LUA))
         # tshark_message には、Lua の行だけでなく、tshark が出したものの先頭 500 文字が入る（設計書の 3.3）
         self.assertIn("tshark: last", result["tshark_message"])
+
+    def test_lua_as_root_is_refused(self):
+        """REQ-515：Linux の root で動かされていて、Lua ディセクタが指定されたときは、キャプチャを読まずに、失敗にする。"""
+        wa = load(SCRIPT)
+        # root かどうかの見分け方（設計書の 5.2）。Linux で、ユーザーかグループの番号が 0 のときだけ、root である。
+        # スクリプトから見える OS の名前と、ユーザーとグループの番号を、差し替えて確かめる。
+        # Windows には os.getuid と os.getgid がないので、create=True を付けて、ないときは作らせる
+        for platform, uid, gid, wanted in (("linux", 0, 0, True), ("linux", 0, 1000, True), ("linux", 1000, 0, True),
+                                           ("linux", 1000, 1000, False), ("win32", 0, 0, False),
+                                           ("darwin", 0, 0, False)):
+            with self.subTest(platform=platform, uid=uid, gid=gid):
+                # OS の名前を差し替えておくのは、runs_as_linux_root を呼ぶ1行の間だけにする
+                with mock.patch.object(wa.os, "getuid", lambda: uid, create=True), \
+                        mock.patch.object(wa.os, "getgid", lambda: gid, create=True), \
+                        mock.patch.object(wa.sys, "platform", platform):
+                    got = wa.runs_as_linux_root()
+                self.assertEqual(got, wanted)
+        # ここからは、スクリプトに、Linux の root で動かされていると答えさせる。実物の tshark の呼び出しを、記録する
+        operations = (["overview", TOYP], ["list", TOYP], ["detail", TOYP, "--frames", "1"])
+        patch, calls = spy_tshark()
+        with patch, as_root(True):
+            for args in operations:
+                with self.subTest(args=args):
+                    result = failure("F18", run_main(*args, "--lua", TOYP_LUA))
+                    self.assertEqual(result["tshark"]["args"], ["--version"])
+                    for word in ("root", "管理者でないユーザー"):
+                        self.assertIn(word, result["message"])
+                    for name in ("packets", "rows", "frames"):
+                        self.assertNotIn(name, result)
+            # 動かしたのは、版の確かめだけ。キャプチャを読む tshark は、動かされない
+            self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"]] * 3)
+            # 開けない Lua ディセクタは、root でも F7 である。F7 を、F18 より先に確かめる（設計書の 5.2）。
+            # F7 と F18 は、結果の形が同じである。message の目印の言葉で見分ける
+            result = failure("F7", run_main("list", TOYP, "--lua", os.path.join(CAPTURES, "none.lua")))
+            self.assertIn("none.lua", result["message"])
+            self.assertNotIn("管理者でないユーザー", result["message"])
+            # --lua がなければ、root でも断らない。check も断らない
+            for args in operations + (["check"],):
+                with self.subTest(args=args):
+                    success(run_main(*args))
+        # テストを動かしているのが、本当に Linux の root のときは、何も差し替えずに、別のプロセスでも確かめる。
+        # root でないときは、ここは動かない。そのときに --lua が本当に効くことは、test_lua_dissector が確かめる
+        if AS_ROOT and sys.platform == "linux":
+            self.assertIn("管理者でないユーザー", failure("F18", run("list", TOYP, "--lua", TOYP_LUA))["message"])
 
 
 class SafetyTest(unittest.TestCase):
@@ -1142,7 +1208,8 @@ class SafetyTest(unittest.TestCase):
         for args, wanted in cases:
             with self.subTest(args=args):
                 patch, calls = fake_tshark()
-                with patch:
+                # --lua を付けた形を、root でも確かめられるように、スクリプトには、root でないと答えさせる
+                with patch, as_root(False):
                     run_main(*args)
                 self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"], wanted])
 
