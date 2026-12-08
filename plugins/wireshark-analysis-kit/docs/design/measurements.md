@@ -1724,7 +1724,7 @@ CI の最初の実行（M20）で確かめたことは、この表から外し�
 | `uv run --no-project --no-config` が、利用者の Windows の PC で、どの Python を使うか。Python がない PC で、uv が Python を取ってくるか | 0.1.0 を出す前。Windows の PC で、手で | `uv run --no-project --no-config … check` を動かし、成功するかを見る |
 | GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` と `overview` が動くことを見る |
 | GitHub Copilot CLI が、シェルの出力をどこまで受け取るか。コマンドを何秒で止めるか | 0.1.0 を出す前。手で（AI を動かす試験と一緒に） | `list --limit 200`（8,000 文字に近い結果）が、切られずに AI に届くかを見る。時間は、大きいキャプチャを作って `overview` を動かし、90 秒より前に CLI が止めないかを見る |
-| Claude Code での、GitHub からのプラグインの追加（README に書いた `claude plugin marketplace add xclang-brain/plugin-market-place`）。確かめたのは、フォルダの写しからの追加と、インストールと、スキルの実行である（M21） | main に入った後。手で | README の「はじめかた」のとおりに入れ、スキルが一覧に出ることを見る |
+| Claude Code での、GitHub からのプラグインの追加（README に書いた `claude plugin marketplace add xclang-brain/plugin-market-place`）。確かめたのは、フォルダの写しからの追加と、インストールと、スキルの実行である（M21） | main に入った後。手で | README の「インストール」のとおりに入れ、スキルが一覧に出ることを見る |
 | GitHub Copilot CLI での、AI のふるまい（手引きを選ぶ、コマンドを形のまま動かす、数をそのまま使う、仕様書にないことを補わない、指示のような文字列に従わない）。Claude Code では、確かめた（M21、M22、M24、M25、M26） | 0.1.0 を出す前と、SKILL.md か手引きを変えたとき。手で | 設計書の 9.7 の5つの試験を、GitHub Copilot CLI で動かす。SKILL.md か手引きを変えたときは、Claude Code でも、動かし直す |
 | Modbus/TCP、CoAP、CAN の実際のやり取りでの、手引きの条件の働き（確かめたのは、フィールドの名前があることと、条件が受け付けられることだけ） | 手引きを使って、実際のキャプチャを調べたとき | 利用で問題が見つかったら、仕様書の 13章の進め方で、キャプチャと手引きを足す |
 | 古い版の Python（3.13 より前）での動き | 確かめる予定はない | 仕様書は、Python の版を決めていない。問題が見つかったら、CI に足す |
