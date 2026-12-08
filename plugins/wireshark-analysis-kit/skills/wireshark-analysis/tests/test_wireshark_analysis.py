@@ -725,6 +725,10 @@ class OverviewTest(unittest.TestCase):
         # 階層の深さ（depth）は、いちばん外の層が 0 で、1つ内に入るごとに 1 増える
         result = success(run("overview", NORMAL))
         self.assertEqual([p["depth"] for p in result["protocols"]], [0, 1, 2, 3, 4])
+        # パケットが 0 個のキャプチャも、成功である
+        with tempfile.TemporaryDirectory() as tmp:
+            result = success(run("overview", write_file(tmp, "empty.pcap", mc.pcap([]))))
+        self.assertEqual((result["packets"], result["duration_seconds"], result["link_types"]), (0, 0.0, []))
 
     def test_overview_drops_the_frame_layer(self):
         """REQ-201：tshark 4.6 は、内訳のいちばん外に frame の層を出す。どの版でも、同じ結果を返す。"""
@@ -764,10 +768,6 @@ frame                                    frames:10 bytes:700
         self.assertEqual([(p["depth"], p["name"]) for p in result["protocols"]],
                          [(0, "frame"), (1, "eth"), (2, "ip"), (3, "udp"), (4, "data"), (0, "can"), (1, "data")])
         self.assertEqual(result["link_types"], ["frame", "can"])
-        # パケットが 0 個のキャプチャも、成功である
-        with tempfile.TemporaryDirectory() as tmp:
-            result = success(run("overview", write_file(tmp, "empty.pcap", mc.pcap([]))))
-        self.assertEqual((result["packets"], result["duration_seconds"], result["link_types"]), (0, 0.0, []))
 
     def test_overview_warnings(self):
         """REQ-201：概観は、警告の種類ごとの件数を返す。数字だけが違う警告は、1件にまとめる。"""

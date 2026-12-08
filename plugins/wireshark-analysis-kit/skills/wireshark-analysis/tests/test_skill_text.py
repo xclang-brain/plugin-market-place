@@ -80,7 +80,12 @@ class SkillTextTest(unittest.TestCase):
         self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)+$")
 
     def test_one_script_and_four_guides(self):
-        """REQ-021、REQ-701：スクリプトは1つ。手引きは、決めた4つだけ。SKILL.md が、4つとも指している。"""
+        """REQ-021、REQ-701：スクリプトは1つ。手引きは、決めた4つだけ。SKILL.md が、4つとも指している。
+
+        「進め方」の節に、手引きを必ず1つは読むことが書いてある。
+        first-look.md が受け持つ依頼の例（first-look.md に書いてあるもの）が、SKILL.md の表の、first-look.md の行にもある。
+        AI は、手引きを開く前に、SKILL.md の表で手引きを選ぶからである（実測の記録の M21）。
+        """
         scripts = sorted(p.name for p in (SKILL / "scripts").rglob("*.py"))
         self.assertEqual(len(scripts), 1, f"scripts/ にある Python のファイルは、1つにします。いまは {scripts} です")
         guides = sorted(p.name for p in (SKILL / "reference").glob("*"))
@@ -89,12 +94,23 @@ class SkillTextTest(unittest.TestCase):
         for name in GUIDE_NAMES:
             if f"](reference/{name})" not in text:
                 self.fail(f"SKILL.md に、reference/{name} へのリンクがありません")
+        self.words_in_section("## 進め方", ["必ず1つは読む", "合わない手引きは、読まない"])
+        examples = ["問題がないか見てほしい", "通信の内容を知りたい"]
+        guide = self.read(SKILL / "reference" / "first-look.md")
+        rows = [line for line in text.splitlines() if line.lstrip().startswith("|") and "](reference/first-look.md)" in line]
+        self.assertEqual(len(rows), 1, "SKILL.md の「進め方」の表の、first-look.md の行")
+        for example in examples:
+            if example not in guide:
+                self.fail(f"reference/first-look.md に、依頼の例「{example}」がありません")
+            if example not in rows[0]:
+                self.fail(f"SKILL.md の表の、first-look.md の行に、依頼の例「{example}」がありません")
 
     def test_command_form(self):
         """REQ-014、REQ-021：SKILL.md の「コマンド」の節に、uv での動かし方が、決めた形で書いてある。
 
         コマンドの行は、scripts/ にある実物のスクリプトを指している。操作の表にあるのは、4つの操作だけである。
         条件の書き方と、待ち時間の決まり（設計書の 7.6 の言葉）も、この節にある。
+        コマンドに、ほかのコマンドやパイプを足さない決まりも、この節にある（実測の記録の M21）。
         """
         if not SCRIPT.is_file():
             self.fail(f"{SCRIPT.relative_to(SKILL)} がありません")
@@ -106,14 +122,16 @@ class SkillTextTest(unittest.TestCase):
         operations = re.findall(r"(?m)^\| `([a-z]+)` \|", body[0])
         self.assertEqual(sorted(operations), ["check", "detail", "list", "overview"], "操作の表にある操作")
         self.words_in_section("## コマンド", ["uv run --no-project --no-config", "前と後ろに、空白を入れて", "tshark.args",
-                                             "Windows PowerShell 5.1", '`\\\\\\"`', "待ち時間"])
+                                             "Windows PowerShell 5.1", '`\\\\\\"`', "待ち時間",
+                                             "1回に1つだけ", "2>/dev/null", "そのまま読む"])
 
     def test_sections_and_report_form(self):
         """REQ-018、REQ-703：SKILL.md の節は、決めた5つで、決めた順である。「報告の形」に、6つの見出しと、根拠の書き方がある。"""
         headings = [heading for heading, _ in sections(self.read(SKILL_MD))]
         self.assertEqual(headings, HEADINGS, "SKILL.md の「## 」の見出し")
         self.words_in_section("## 報告の形", ["## 問い", "## キャプチャの事実", "## 所見", "## 観測したこと", "## 推定したこと",
-                                            "## このキャプチャからは判断できないこと", "根拠のフレーム番号", "出した条件"])
+                                            "## このキャプチャからは判断できないこと", "根拠のフレーム番号", "出した条件",
+                                            "この名前と順のまま"])
 
     def test_no_dollar_digit(self):
         """REQ-011：SKILL.md に、「$」のすぐ後ろに数字が続く文字がない。Claude Code が、引数として置き換えてしまうからである。"""

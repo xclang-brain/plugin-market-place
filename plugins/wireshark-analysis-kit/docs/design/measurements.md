@@ -5,7 +5,7 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 
 ## 確かめた環境
 
-どの節も、次の環境で確かめた。M19 のほかは、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。
+M20 のほかの節は、次の環境で確かめた。M20 は、GitHub の CI のマシン（Windows と Linux）で確かめた。環境は、M20 に書いてある。M19 と M20 のほかは、2026-12-07 に確かめた。ただし、M3、M4、M9、M12、M14 には、2026-12-08 に足した実測がある。足したところに、日付を書いてある。
 
 | 項目 | 値 |
 | --- | --- |
@@ -38,6 +38,7 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 | M17 | ポートの割り当てと、フィールドの名前 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
 | M18 | Python が、動かすファイルを探す順（`shutil.which`） | 2026-12-07 | Python 3.13.18 のソースコードを読んだ。Windows では動かしていない |
 | M19 | Git Bash（MSYS2）が、引数を書き換える決まり | 2026-12-08 | MSYS2 のランタイムのソースコードを、Ubuntu 24.04.5 でコンパイルして動かした。tshark は 4.2.2。Windows では動かしていない |
+| M20 | CI の最初の実行（Windows と、tshark 4.6） | 2026-12-08 | 4.6.10（Lua 5.4.6）、Windows Server（GitHub の `windows-latest`）。4.2.2、Ubuntu 24.04（GitHub の `ubuntu-24.04`）。4.4 は、ソースコードを読んだだけ |
 
 ## コマンドの書き方
 
@@ -130,7 +131,7 @@ tshark -G folders
 
 - だから、テストで、環境変数を一時フォルダに向けるときは、設定のファイルを `<一時フォルダ>/wireshark/preferences` に置く。置く場所を誤ると、設定が読まれないので、何も確かめていないのに、テストが通ってしまう。テストは、先に、設定が効くこと（`1000` になること）を確かめる。
 - 1行目の環境変数のまま、試作の `list tests/captures/tcp_normal.pcap --columns tcp.seq --limit 1` を動かした。1番の `tcp.seq` は `"0"` で、`t1` の中に、新しいファイルやフォルダはできなかった。
-- Windows で tshark が探す場所（`%APPDATA%\Wireshark`）は、まだ確かめていない。
+- Windows で tshark が探す場所は、`%APPDATA%\Wireshark` である。CI の最初の実行で確かめた（M20）。
 
 利用者の Lua のフォルダ（`HOME` も、存在しないフォルダにしたとき）：
 
@@ -149,7 +150,7 @@ tshark -G folders
 - 2行目の環境変数では、`-G folders` の `Personal Lua Plugins:` は、`<存在しないフォルダ>/.local/lib/wireshark/plugins` になる。
 - 環境変数 `HOME` を `home1` にして、試作を動かした。tshark に `HOME` を渡さない試作では、`--lua` を付けなくても、結果が変わった。`list tests/captures/toyp.pcap --limit 1` の `protocol` は `MINE`、`overview` の `protocols` には `_ws.lua.fake` 9 と `mine` 9 が足され、`detail --frames 1` の `text` の最後の行は `My Personal Dissector` だった。
 - tshark に `HOME`（存在しないフォルダ）を渡す試作では、どれも、ふつうの結果だった（`protocol` は `UDP`、内訳は eth、ip、udp、data が 9 ずつ、`text` の最後の行は `Data (15 bytes)`）。`--lua tests/captures/toyp.lua` を付けると、`protocol` は `TOYP` になった。`home1` の中に、新しいファイルやフォルダはできなかった。
-- Windows で、tshark が利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）と、存在しない `WIRESHARK_CONFIG_DIR` で読み込まれなくなるかは、まだ確かめていない。
+- Windows の tshark は、利用者の Lua を、`%APPDATA%\Wireshark\plugins` から読む。存在しない `WIRESHARK_CONFIG_DIR` を渡すと、読み込まれなくなる。CI の最初の実行で確かめた（M20）。
 
 Wireshark を入れたフォルダの中の Lua（`-G folders` の `Global Lua Plugins:`。この環境では `/usr/lib/x86_64-linux-gnu/wireshark/plugins`）：
 
@@ -417,7 +418,7 @@ tshark -n -r ctrl.pcap -X "lua_script:lua 日本語/toyp.lua" -2 -T fields -e fr
 ```
 
 - 4行目は `4	a\nb\rc\td\e		Publish Message [a\nb\rc\td\e]` となった。値の中の改行、復帰、タブは、tshark が `\n`、`\r`、`\t` の2文字にして出す。行やセルが、値の中で分かれることはない。
-- バックスラッシュは、1文字のまま出る。
+- バックスラッシュは、1文字のまま出る（tshark 4.2.2）。tshark 4.4 以上は、`\\` の2文字で出す（M20）。
 - ESC（0x1b）と、区切りの制御文字（0x1c）は、ふつうのフィールド（`http.request.uri`）では、そのままのバイトで出る。要約の列（`_ws.col.info`）では、`\033`、`\034` という文字になる（`injection.pcap` の4番で確かめた）。Python の `str.splitlines()` は、0x1c でも行を分けるので、使えない。
 
 同じフィールドを2回渡したとき：
@@ -457,7 +458,7 @@ tshark -n -r tests/captures/tcp_connect_fail.pcap -2 -Y "frame.number == 1" -T f
 
 行末（Python の動き）：
 
-- `subprocess.run` に `encoding="utf-8"` を渡すと、子のプロセスが出した `\r\n` は、`\n` になって届く。`a\r\nb\x1cc\r\n` と出すプロセスで確かめた。受け取った文字は `a\nb\x1cc\n` だった。Windows の tshark が `\r\n` で出しても、行の分け方は変えなくてよい見込みである（Windows では、まだ確かめていない）。
+- `subprocess.run` に `encoding="utf-8"` を渡すと、子のプロセスが出した `\r\n` は、`\n` になって届く。`a\r\nb\x1cc\r\n` と出すプロセスで確かめた。受け取った文字は `a\nb\x1cc\n` だった。Windows の tshark が `\r\n` で出しても、行の分け方は変えなくてよい。Windows でも、行は正しく分かれた（M20）。
 
 時刻が前に戻るキャプチャ（2026-12-08。`back.pcap` は、UDP のパケット3個のキャプチャ。2番の時刻は、1番より 0.5 秒前で、3番は、1番より 1 秒後）：
 
@@ -1260,34 +1261,103 @@ Git Bash は、MSYS2 のランタイムの上で動く。Windows のプログラ
 - 空白を入れて書いた条件でも、結果は、空白のない条件（上の表）と同じだった。
 - bash で、設計書の 9.5 の形のファイルを、条件を9行目のものにして作り、`bash run.sh` で試作を動かした。`total` 1、フレーム番号は 4 で、`tshark.args` の中の、`-Y` のすぐ後ろの値は、書いたとおりだった。古い PowerShell のための書き方（`\"`）にすると、F13 になった。
 
+## M20 CI の最初の実行（Windows と、tshark 4.6）
+
+2026-12-08 に、CI（`.github/workflows/wireshark-analysis-kit.yml`）を、初めて動かした。CI は、GitHub のマシンで、テストを自動で動かす仕組みである。Windows と Linux の2つのジョブ（マシン1台で続けて動かす、ひとまとまりの手順）がある。
+
+マシンに入っていたもの（CI の「版を記録に残す」の手順の出力）：
+
+| | Windows のジョブ（`windows-latest`） | Linux のジョブ（`ubuntu-24.04`） |
+| --- | --- | --- |
+| OS | Windows Server（24H2、build 26100）。マシンの型は `windows-2025-vs2026` | Ubuntu 24.04 |
+| tshark | 4.6.10（Chocolatey で入れた）。場所は `C:\Program Files\Wireshark\tshark.exe` | 4.2.2（Ubuntu のパッケージ）。場所は `/usr/bin/tshark` |
+| tshark の中の Lua | 5.4.6 | 5.2.4 |
+| Python | 3.15.2 | 3.15.2 |
+| uv | 0.13.13 | 0.13.13 |
+| シェル | PowerShell 7.6.10、Windows PowerShell 5.1.26100.33822、Git Bash（bash 5.3.15、Git 2.56.1） | bash 5.2.21 |
+
+実行は、3回である。
+
+| 回 | コミット | Linux | Windows |
+| --- | --- | --- | --- |
+| 1 | `becdf40` | スキルのテスト 59 個、root でのテスト1個、文書のテスト8個が、全部通った。飛ばされたテストは、ない | スキルのテスト 59 個のうち、52 個が通り、7個（テスト5つ）が落ちた |
+| 2 | `2ac16af` | スキルのテスト 60 個、root でのテスト1個、文書のテスト8個が、全部通った | スキルのテスト 60 個のうち、59 個が通り、1個が落ちた。文書のテスト8個は、通った |
+| 3 | `bd8bfbc` | スキルのテスト 60 個、root でのテスト1個、文書のテスト8個が、全部通った。飛ばされたテストは、ない | スキルのテスト 60 個、文書のテスト8個が、全部通った。飛ばされたテストは、ない。Git Bash の参考の手順も、動いた |
+
+Linux のジョブは、root でないユーザーで動く。Lua を tshark に読ませるテストは、飛ばされなかった。CI の定義の、`sudo` を付けて動かす手順（`test_lua_as_root_is_refused` の1つだけ）も、通った。
+
+### Windows で、確かめられたこと
+
+1回目の実行で通ったテストから、次のことが分かった。どれも、計測の計画にあったことである。
+
+- tshark は、Chocolatey で入れると、`C:\Program Files\Wireshark\tshark.exe` に入る。PATH には、入らない。スクリプトは、決まった場所から見つけた（`check` が成功し、`tshark.path` がこの場所だった）。
+- 作業フォルダに置いた `tshark.bat` は、動かされなかった（`test_fixed_places_are_searched`）。
+- 利用者の Wireshark の設定は、`%APPDATA%\Wireshark\preferences` にある（テストは、先に、ここに置いた設定が効くことを確かめる）。スクリプトから動かすと、その設定は、使われなかった。存在しない設定のフォルダは、作られなかった（`test_user_settings_are_ignored`、`test_copied_skill_runs_with_uv_and_creates_nothing`）。
+- tshark の出力は、UTF-8 で届いた。行末も、正しく分かれた（`test_list_fixed_columns`、`test_list_counts_come_before_rows`）。
+- 場所に空白と日本語があっても、動いた。キャプチャでも、Lua ディセクタでも、同じである（`test_paths_with_spaces_and_japanese`、`test_lua_dissector`）。
+- Lua ディセクタは、読み込まれた。CI の Windows のユーザーは、管理者の権限を持つ。それでも、読み込まれた。Linux の root のような断りは、Windows では要らない（`test_lua_dissector`、`test_broken_lua_is_an_error`）。
+- root の見分けのテストは、Windows でも通った。Windows には `os.getuid` などがないが、スクリプトは、それに触れずに動いた（`test_lua_as_root_is_refused`、`test_lua_dissector`）。
+- Windows の tshark は、利用者が Wireshark に入れた Lua を、`%APPDATA%\Wireshark\plugins` から読む（テストは、先に、ここに置いた Lua が効くことを確かめる）。スクリプトから動かすと、その Lua は、読み込まれなかった（`test_personal_lua_is_not_loaded`）。
+- 時間切れのとき、tshark は止まった（`test_time_limit`）。
+- editcap は、tshark と同じフォルダに入っていた（`test_detail_returns_layers`）。
+- Git でリポジトリを取り出しても、キャプチャのバイトは、変わらなかった（`test_captures_match_the_generator`）。
+- Lua の版が 5.4.6 でも、`toyp.lua` は動いた。
+
+### Windows の3つのシェルからの、条件の渡し方
+
+`test_runs_from_the_shell` は、2つの条件を、3つのシェルから渡す。飛ばされたシェルは、ない。
+
+- 1回目から、どのシェルでも、条件は、書いたとおりに tshark に届いていた。結果の `tshark.args` の `-Y` の後ろは、書いた条件と、1文字も違わなかった。Git Bash と PowerShell 7.6.10 は、設計書の 7.1 の表の、ふつうの書き方（`'… "…"'`）である。Windows PowerShell 5.1 は、条件の中の `"` を `\"` と書く書き方である。
+- 2つ目の条件（`frame.number == 4 && http.request.uri.path == "/status"`）は、1回目から、3つのシェルとも通った。演算子の前後に空白を入れて書けば、Git Bash は、`/` で始まる値を書き換えない。M19 の見込みのとおりである。
+- 1回目に落ちたのは、1つ目の条件（`http.request.uri == "/status?n=01"`）だけである。原因は、シェルではなく、tshark の版による違いだった（下の3番）。合うパケットが、2個になった。条件に `frame.number == 4 &&` を付けると、2回目は、3つのシェルとも通った。
+
+空白を入れずに書いた条件（参考。テストではない）：
+
+```text
+python …/wireshark_analysis.py list …/tcp_normal.pcap --filter 'frame.number==4&&http.request.uri.path=="/status"' --limit 3
+```
+
+- Git Bash（CI の `shell: bash`）から動かした（2回目と3回目）。終了コードは 0。結果は、「条件に合うパケットは、ありませんでした」の成功だった。
+- `tshark.args` の中の条件は、`frame.number==4&&http.request.uri.path=="C:/Program Files/Git/status"` だった。Git Bash が、`/status` を、Windows のファイルの場所に書き換えている。tshark は、これを断らない。M19 の見込みのとおりである。
+- この書き方は、SKILL.md が、書かないように伝えるものである（設計書の 7.1）。テストは、変えない。
+
+### tshark 4.6.10 で、4.2.2 と違ったこと
+
+1回目に落ちた7個の原因は、どれも、tshark の版による違いだった。違いは4つある。どれも、Wireshark の公開されているソース（gitlab.com/wireshark/wireshark の、`release-4.2`、`release-4.4`、`release-4.6` のブランチ）を読んで、どの版から変わったかを確かめた。4.4 は、動かしていない。ソースを読んだだけである。
+
+| 番号 | 違い | 変わった版 | ソースのファイル | どうしたか |
+| --- | --- | --- | --- | --- |
+| 1 | キャプチャを最後まで読めなかったときの終了コードが、2 から 14 になった。メッセージ（`… appears to have been cut short in the middle of a packet.`）は、同じである。4.6 は、終了コードの種類を増やした（14 は読めなかった、15 は書けなかった、16 は出力できなかった、18 はメモリが足りない）。ないキャプチャ（3）、条件の誤り（4）、引数の誤り（1）は、変わらない | 4.6 | `include/ws_exit_codes.h`、`tshark.c` | スクリプトは、14 も、2 と同じ失敗（F11）として返す（設計書の 3.9） |
+| 2 | 階層の表（`-z io,phs`）のいちばん外に、`frame` の行が出るようになった。`eth` などは、1つ内側になる。行の形（名前、`frames:`、`bytes:`、空白2個の字下げ）は、同じである | 4.6 | `ui/cli/tap-protohierstat.c` | スクリプトは、いちばん外が `frame` の1つだけのときに、その行を外し、深さを1つずつ浅くする（設計書の 4.2）。どの版でも、結果は同じになる |
+| 3 | HTTP の応答のパケットにも、対応する要求の URI が、`http.request.uri` と `http.request.full_uri` として付くようになった（tshark が足す、参考の値）。`http.request.method` と `http.request.uri.path` は、要求のパケットにしか付かない。4.2 にあった `http.response_for.uri` は、なくなった | 4.4 | `epan/dissectors/packet-http.c` | スクリプトは、変えていない。条件 `http.request.uri == "…"` は、4.4 からは、要求と、その応答の、両方に合う。テストの条件に、`frame.number == 4 &&` を付けた（設計書の 9.5） |
+| 4 | `-T fields` の値の中の `\` が、`\\` の2文字で出るようになった。`\a`（ベル）も、2文字で出る。改行、復帰、タブは、4.2 と同じで、`\n`、`\r`、`\t` の2文字である。ESC（0x1b）と 0x1c は、4.2 と同じで、そのままのバイトで出る | 4.4 | `epan/print.c`、`wsutil/str_util.c` | スクリプトは、変えていない。tshark が出した値を、そのまま返す。`injection.pcap` の4番の URI は、4.2 では 151 文字、4.6 では 152 文字になる。テストは、切った文字数を、31 か 32 とした（設計書の 9.2） |
+
+このほかのテストは、tshark 4.6.10 でも、4.2.2 と同じ結果だった。版の表示、`_ws.col.*` の名前、統計の見出しと出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数は、テストが見ている範囲では、変わっていない。
+
+### 2回目に残った1個と、3回目
+
+2回目に Windows で落ちたのは、`test_instruction_like_text_stays_data` である。切った文字数を 31 と決めていた確かめが、もう1か所、残っていた（上の4番）。1回目は、同じテストの前のほうで落ちていたので、ここまで進んでいなかった。`test_long_values_are_cut` と同じ形（31 か 32）に直した。
+
+3回目は、Windows（tshark 4.6.10）でも、Linux（tshark 4.2.2）でも、全部のテストが通った。
+
+- 1回目に入れた直し（終了コード 14、`frame` の層）は、1回目のあとで、偽の tshark を使うテストを足して確かめた。実物の tshark 4.6.10 でも、2回目と3回目で通った（`test_overview_facts`、`test_exit_codes`、`test_failures_explain_what_to_check` など）。
+- 2回目から、スキルのテストが落ちても、後ろの手順（文書のテスト、Git Bash の参考の手順）が動くようにした（CI の定義の `!cancelled()`）。2回目の Windows で、そのとおりに動いた。
+- Linux の「tshark を入れる」の手順は、1回目は 51 秒、2回目は 6 分半、3回目は 9 分ほどかかった。Ubuntu のパッケージを取ってくるところが、遅かった。テストそのものは、どの回も、1分ほどである。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 15章の「計測の計画」は、この節である。確かめたら、この文書に節を足す。
 
-「CI の最初の実行」は、テストと実装をリポジトリに入れて、`.github/workflows/wireshark-analysis-kit.yml` を初めて動かすときである。CI は、Windows（Chocolatey で入る、そのときの最新の Wireshark）と、Linux（Ubuntu 24.04 の 4.2.2）で、同じテストを動かす。表のテストの名前は、設計書の 9.4 のものである。
+CI の最初の実行（M20）で確かめたことは、この表から外した。Windows での動き（tshark の場所、設定と Lua の場所、文字コード、終了コード、空白と日本語のある場所、3つのシェル、時間切れ）と、tshark 4.6 での動きである。CI は、Windows（Chocolatey で入る、そのときの最新の Wireshark）と、Linux（Ubuntu 24.04 の 4.2.2）で、変更のたびに、同じテストを動かす。
 
 | まだ確かめていないこと | いつ | どう確かめるか |
 | --- | --- | --- |
-| Windows での、tshark の場所（Chocolatey や公式のインストーラーで入れた後、`C:\Program Files\Wireshark\tshark.exe` にあるか。環境変数 `ProgramW6432` が、そのフォルダを指すか） | CI の最初の実行 | CI の「tshark を使えることを確かめる」の手順が、`check` を動かす。PATH には入れないので、決まった場所から見つかれば、成功する。結果の `tshark.path` を記録する |
+| tshark 4.4 での動き。M20 の表の3番と4番は、4.4 から変わったと、ソースを読んで決めた。4.4 では、動かしていない | 4.4 が、CI か利用者の PC に入ったとき | 同じテストを、4.4 で動かす。テストは、4.2 の形と 4.6 の形の、どちらでも通るように書いてある（設計書の 9.2、9.4） |
+| 4.6 より新しい版の tshark（5.0 など）での動き | Chocolatey のパッケージが新しくなって、CI の Windows のジョブに入ったとき | CI が、同じテストを動かす。落ちたテストが、版の違いを示す。CI は、実行のたびに、tshark の版を記録に残す |
+| Chocolatey を使わずに、公式のインストーラーで入れた Wireshark での、tshark の場所（`C:\Program Files\Wireshark\tshark.exe` の見込み。Chocolatey のパッケージも、同じ場所に入れた。M20） | 0.1.0 を出す前。Windows の PC で、手で | `check` を動かし、成功するかと、`tshark.path` を見る |
+| PowerShell 7.0 から 7.2 まで（確かめたのは、7.6.10 と、Windows PowerShell 5.1。M20） | 確かめる予定はない | SKILL.md は、7.3 より古い PowerShell では、`\"` と書くように伝える。AI は、結果の `tshark.args` で、条件が届いたかを確かめる（設計書の 7.1） |
+| 実物の Git Bash が、値を先に書いた条件（`"/status" == http.request.uri.path`）の中の、`/` で始まる値を、書き換えるか。M19 のとおりなら、書き換える | 確かめる予定はない | この書き方は、SKILL.md が、書かないように伝えるものである（設計書の 7.1）。AI は、結果の `tshark.args` で、条件が届いたかを確かめる |
 | Windows の、32 ビットの Python から動かしたときの、tshark の場所（`ProgramW6432` が `C:\Program Files` を指すか） | 確かめる予定はない | CI の Python は、64 ビットである。Windows の決まりから決めた（設計書の 3.6）。問題が見つかったら、確かめる |
-| Windows での、作業フォルダにある `tshark.bat` の扱い（Python は、PATH より先に、今いるフォルダを探す。M18） | CI の最初の実行 | `test_fixed_places_are_searched`（作業フォルダに置いた `tshark.bat` が、動かされない） |
-| Windows での、利用者の設定の場所（`%APPDATA%\Wireshark\preferences` か）と、存在しない `WIRESHARK_CONFIG_DIR` の動き（設定が使われないか。フォルダが作られないか） | CI の最初の実行 | `test_user_settings_are_ignored`（先に、設定が効くことを確かめる。場所が違えば、ここで落ちる）、`test_copied_skill_runs_with_uv_and_creates_nothing` |
-| Windows での、tshark の出力の文字コードと行末（UTF-8 か。`\r\n` が `\n` になって届くか） | CI の最初の実行 | `test_list_fixed_columns`（`info` の矢印 → が、正しく届く）、`test_list_counts_come_before_rows`（行の数が合う） |
-| Windows での、tshark の終了コードとメッセージ（M7、M8 と同じか） | CI の最初の実行 | `test_bad_filter_and_field_are_errors`、`test_exit_codes`、`test_decode_as`、`test_failures_explain_what_to_check` |
-| Windows での、空白と日本語のある場所（キャプチャ、Lua ディセクタ） | CI の最初の実行 | `test_paths_with_spaces_and_japanese`、`test_lua_dissector` |
-| Windows での、Lua ディセクタの読み込み（CI のユーザーは、管理者の権限を持つ。読み込まれるか） | CI の最初の実行 | `test_lua_dissector`、`test_broken_lua_is_an_error`。読み込まれなければ、テストが落ちる。そのときは、REQ-515（断るのは、Linux の root だけ）を Windows にも広げるかを、利用者に相談する |
-| Windows での、root の見分けのテスト（Windows には、`os.getuid` などの4つの関数がない。テストが、ないものを作って差し替えられるか。何も差し替えないとき、スクリプトが、4つに触れずに動くか）。確かめたのは、Linux で、4つの関数を消して、まねた形だけである | CI の最初の実行 | `test_lua_as_root_is_refused` と、差し替えを使うほかの3つ（`test_only_the_given_lua_is_passed`、`test_broken_lua_is_an_error`、`test_tshark_arguments_are_fixed`）。何も差し替えない動きは、`test_lua_dissector`（`--lua` を付けて、別のプロセスで動かす） |
-| Windows で、tshark が、利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）。存在しない `WIRESHARK_CONFIG_DIR` で、読み込まれなくなるか | CI の最初の実行 | `test_personal_lua_is_not_loaded`（先に、置いた Lua が効くことを確かめる。場所が違えば、ここで落ちる。その後で、スクリプトの結果が変わらないことを確かめる）。読み込まれてしまうなら、止め方を実測で決めて、設計書の 3.7 と 5.2 に足す |
-| Windows での、時間切れのときに tshark が止まるか | CI の最初の実行 | `test_time_limit`（実物を時間切れにする） |
-| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。実物の Git Bash が、設計書の 7.1 の2番のとおりに書いた条件（演算子の前後に空白を入れ、値を右に書く）の中の、`/` で始まる値（`"/status"`）を、書き換えないか。M19 のとおりなら、書き換えない。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、2つの条件を、シェルごとのファイルで動かす。`tshark.args` の条件が、書いたとおりかを見る。2つの条件は、どちらも、演算子の前後に空白を入れて書いてある。1つ目は `?` を持ち、2つ目は持たない。2つ目も通れば、空白を入れる書き方だけで足りると分かる。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す。Git Bash で通らなくても、`MSYS_NO_PATHCONV=1` を付ける方法は、使わない（設計書の 7.1） |
-| 実物の Git Bash が、空白を入れずに書いた条件（`frame.number==4&&http.request.uri.path=="/status"`）の中の、`/` で始まる値を、書き換えるか。M19 のとおりなら、書き換えて、合うパケットが 0 個の成功になる | CI の最初の実行のとき。テストには入れない。参考として、1回だけ動かす | Windows のマシンの Git Bash から、この条件で `list` を動かす（キャプチャは `tcp_normal.pcap`）。結果の `total` と、`tshark.args` の中の条件を、ここに記録する。この書き方は、SKILL.md が、書かないように伝えるものである（設計書の 7.1）。だから、結果がどちらでも、テストは変えない |
-| CI の Windows のマシンの、PowerShell 7 の版（7.3 以上か） | CI の最初の実行 | CI の記録で、版を見る。ここに記録する。7.3 より古ければ、設計書の 7.1 の表のとおり、`\"` の書き方のファイルを使うように、テストを直す |
-| Windows に、editcap が tshark と同じフォルダに入るか | CI の最初の実行 | `test_detail_returns_layers`（editcap で、コメントを付けたキャプチャを作る） |
-| tshark の新しい版での動き（4.4、4.6。版の表示、`_ws.col.*` の名前、統計の形と出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数） | CI の最初の実行（Windows に入る版）。その版を、ここに記録する | 全部のテスト。落ちたテストが、版の違いを示す。統計の出る順は、`test_overview_facts` と `test_overview_warnings` で分かる（順が変わって、表が空になれば、落ちる） |
-| tshark 4.4 と 4.6 のうち、CI に入らなかった版と、5.0 | その版が、CI か利用者の PC に入ったとき | 同じテストを、その版で動かす。5.0 は、まだ出ていなければ、出たときに確かめる |
-| tshark の版による、Lua の違い（ここで確かめたのは Lua 5.2.4。新しい版の tshark は、別の版の Lua を持つ） | CI の最初の実行 | `test_lua_dissector`。`toyp.lua` は、Lua の版で変わる書き方を使っていない。`tshark --version` の出力の Lua の版を、ここに記録する |
-| CI の定義そのもの（`apt-get` と `choco` の手順、`setup-python`、`setup-uv`） | CI の最初の実行 | 2つのジョブが、どちらも通ることを見る。Linux のジョブで、Lua を読ませるところ（テスト2つの全部と、テスト1つの一部。設計書の 9.1）が飛ばされていないことも、記録で見る |
-| Windows での、Git の取り出しで、キャプチャのバイトが変わらないか | CI の最初の実行 | `test_captures_match_the_generator` |
 | `uv run --no-project --no-config` が、利用者の Windows の PC で、どの Python を使うか。Python がない PC で、uv が Python を取ってくるか | 0.1.0 を出す前。Windows の PC で、手で | `uv run --no-project --no-config … check` を動かし、成功するかを見る |
 | GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` と `overview` が動くことを見る |
 | GitHub Copilot CLI が、シェルの出力をどこまで受け取るか。コマンドを何秒で止めるか | 0.1.0 を出す前。手で（AI を動かす試験と一緒に） | `list --limit 200`（8,000 文字に近い結果）が、切られずに AI に届くかを見る。時間は、大きいキャプチャを作って `overview` を動かし、90 秒より前に CLI が止めないかを見る |
