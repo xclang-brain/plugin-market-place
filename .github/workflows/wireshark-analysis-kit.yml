@@ -53,7 +53,7 @@ jobs:
       - name: tshark を使えることを確かめる
         run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
       # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル）。合否には関わらない。
-      # Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す（実測の記録の M20）
+      # Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す（実測の記録の M23）
       - name: 版を記録に残す（Linux）
         if: runner.os == 'Linux'
         continue-on-error: true

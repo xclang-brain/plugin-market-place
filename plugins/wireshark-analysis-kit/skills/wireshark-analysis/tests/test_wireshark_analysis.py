@@ -16,7 +16,8 @@ tshark（4.2 以上）と uv が要る。ないときは、テストは失敗す
 Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない。
 スクリプトは、このとき、Lua ディセクタを指定した操作を断る（REQ-515）。
 そこで、root のときだけ、実物の tshark に Lua を読ませるところを飛ばす。
-test_lua_dissector と test_personal_lua_is_not_loaded は全部を、test_broken_lua_is_an_error は一部を飛ばす。
+test_lua_dissector と test_personal_lua_is_not_loaded は全部を、test_broken_lua_is_an_error と
+test_overview_drops_the_frame_layer は一部を飛ばす。
 root の環境では、unshare -U python3 -B -m unittest discover -s tests -v として動かすと、飛ばされない。
 偽の tshark に --lua を渡すところは、スクリプトに「root でない」と答えさせて（as_root）、root でも動かす。
 
