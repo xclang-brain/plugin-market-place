@@ -784,11 +784,12 @@ HTTP のパケット1個の全部の層は、4,000 文字ほどになる（M14�
 | 決めたこと | 理由 |
 | --- | --- |
 | `-X` の値は、スクリプトが `lua_script:` を前に付けて作る | `-X` には、ほかの働きもある。前に付ける文字を決めておけば、利用者の値で、ほかの働きを選べない（REQ-602） |
-| 確かめるのは、ファイルを開けることだけ。開いて、何も読まずに閉じる。中身は読まない | REQ-513。ファイルがないときや、読めないとき、tshark は、メッセージを出すだけで、成功で終わる。フォルダを渡したときは、メッセージも出さない（M9）。どちらも、独自のプロトコルを読めていない結果が、成功として返ってしまう。だから、ここだけは、スクリプトが先に確かめる。開けなければ、F7 にする |
+| 確かめるのは、ファイルを開けることだけ。開いて、何も読まずに閉じる。中身は読まない | REQ-513。ファイルがないときや、読めないとき、tshark は、メッセージを出すだけで、成功で終わる。フォルダを渡したときは、メッセージも出さない（M9）。どちらも、独自のプロトコルを読めていない結果が、成功として返ってしまう。だから、開けることは、スクリプトが先に確かめる。開けなければ、F7 にする |
 | 渡すのは、`--lua` に書かれたファイルだけ | REQ-512。スクリプトは、ほかの Lua のファイルを探さない。取りに行かない |
 | tshark の標準エラー出力に、`tshark: Lua: ` で始まる行があれば、失敗（F9）にする | Lua ディセクタの書き方が誤っていても、tshark は成功で終わり、独自のプロトコルを読まないまま結果を出す（M9）。終了コードでは分からないので、メッセージで見分ける（REQ-514）。ただし、その Lua のフィールドを条件や列に書いたときは、tshark は、終了コード 4 か 1 で終わる（M9）。このときも、Lua の行を先に見るので、F9 になる（3.7） |
 | Linux で、root のユーザーか root のグループとして動かされていて、`--lua` が指定されたときは、キャプチャを読まずに、失敗（F18）にする | REQ-515。このとき、tshark は、何も言わずに、Lua ディセクタを読み込まない（M9）。そのまま動かすと、独自のプロトコルを読めていない結果が、成功として返ってしまう。`message` で、管理者でないユーザーで動かすよう伝える（3.9） |
-| root かどうかは、関数 `runs_as_linux_root()` の1か所で見分ける。`sys.platform` が `linux` で、`os.getuid()` か `os.getgid()` が 0 のときに、`True` を返す。ほかのときは、`False` を返す | `os.getuid()` と `os.getgid()` は、スクリプトを動かしている、実際のユーザーとグループの番号である。M9 の表の、ユーザーの番号とグループの番号に当たる。どちらかが 0 だと、tshark は Lua ディセクタを読み込まなかった（M9）。見分けるのは、Linux だけにする。このことを実測したのが、Linux だけだからである。Windows には `os.getuid` がないので、先に OS を見て、`os.getuid` には触れない。ほかの OS（macOS など）でも、`False` を返す。確かめていないし、対応もしていない（REQ-012） |
+| root かどうかは、関数 `runs_as_linux_root()` の1か所で見分ける。`sys.platform` が `linux` で、`os.getuid()`、`os.geteuid()`、`os.getgid()`、`os.getegid()` の4つのうち、どれかが 0 のときに、`True` を返す。ほかのときは、`False` を返す | 4つは、スクリプトを動かしているユーザーとグループの番号である。`os.getuid()` と `os.getgid()` は、実際の番号を返す。`os.geteuid()` と `os.getegid()` は、実効の番号を返す。ふつうは、実際の番号と実効の番号は、同じである。4つのうち、1つでも 0 だと、tshark は Lua ディセクタを読み込まなかった。0 が、実効の番号だけにあるときも、同じだった（M9 の、実際の番号と実効の番号の表）。見分けるのは、Linux だけにする。このことを実測したのが、Linux だけだからである。Windows には、この4つの関数がないので、先に OS を見て、4つには触れない。ほかの OS（macOS など）でも、`False` を返す。確かめていないし、対応もしていない（REQ-012） |
+| 実際の番号と実効の番号が違っていても、4つのどれも 0 でなければ、断らない。見分けもしない | このときも、tshark は Lua ディセクタを読み込まず、試作は、独自のプロトコルを読めていない結果を、成功として返した（M9）。しかし、root ではないので、REQ-515 には当たらない。番号がこうなるのは、set-user-ID や set-group-ID の付いたプログラムを通して動かされたときなどである（Linux の決まり。実測では、root が番号を決めて、この形を作った）。このプラグインのふつうの使い方では、そうならない。だから、何も作らない（REQ-002） |
 | F18 は、Lua ディセクタのファイルを開けることを確かめた（F7）後で、キャプチャを読む tshark を動かす前に確かめる | 場所の誤りのほうが、もとになる誤りである。F18 を先に返すと、利用者は、ユーザーを変えて動かし直した後で、場所の誤りを知ることになる |
 | `--lua` が指定されていなければ、root で動かされていても、断らない | Lua ディセクタを使わない操作は、root でも動く。tshark が標準エラー出力に出す注意の1行は、読み飛ばす（3.7、M1）。管理者の権限で動かされたときに、いつも断ることは、仕様書の 13章の候補のままなので、作らない（REQ-002） |
 | Lua ディセクタを付けたとき、プロトコルの内訳に出る `_ws.lua.fake` は、そのまま返す | tshark が、Lua のフィールドのために入れる層である（M9）。取り除く決まりを作るより、手引きに書くほうが単純である |
@@ -867,7 +868,7 @@ description: Wireshark のキャプチャファイル（.pcap / .pcapng）を ts
 | 節 | 書くこと |
 | --- | --- |
 | （見出しの直後） | 何をするスキルかを、2〜3行で書く。キャプチャを、概観 → 絞り込み → 詳細 の順に、少しずつ読むこと |
-| `## コマンド` | 動かし方（3.1 の形）。4つの操作と、引数の表（3.2）。パスと条件の囲み方（シェルごとの書き方）。条件の中の演算子の前後に、空白を入れること。tshark の呼び出し1回は、最長で 90 秒かかること |
+| `## コマンド` | 動かし方（3.1 の形）。4つの操作と、引数の表（3.2）。パスと条件の囲み方（シェルごとの書き方）。条件の中の演算子の前後に、空白を入れることと、値を、演算子の右に書くこと。tshark の呼び出し1回は、最長で 90 秒かかること |
 | `## 結果` | 結果は JSON 1つであること。終了コード（3.4）。操作ごとの項目の表（4章）。下の「結果の読み方」 |
 | `## 進め方` | 下の5つの手順と、手引きの選び方 |
 | `## 報告の形` | 7.4 の形 |
@@ -894,18 +895,18 @@ description: Wireshark のキャプチャファイル（.pcap / .pcapng）を ts
 - tshark が、条件を断る（F13）。上の例は、こうなる。
 - 断られずに、条件の意味が変わる。たとえば、`frame contains "dead"`（文字列 `dead` を含む）は、`"` が落ちると、`frame contains dead`（バイト `de ad` を含む）になり、別のパケットが返る。スクリプトは、これに気付けない。
 
-Git Bash は、条件の中の、`/` で始まる値を、Windows の場所に書き換える見込みである。条件を、空白を入れずに書いたときである（下の表、M19）。
+Git Bash は、条件の中の、`/` で始まる値を、Windows の場所に書き換える見込みである。条件の中で、初めの `/` より前に、空白がないときである。条件を、空白を入れずに書いたときや、値を先に書いたときが、これに当たる（下の表、M19）。
 
 そこで、SKILL.md の `## コマンド` に、次の3つを書く。
 
 1. シェルごとの書き方（下の表）。
-2. 条件の中の演算子（`==` など）は、前と後ろに、空白を入れて書くこと（`tcp.port == 80`。`tcp.port==80` とは書かない）。どのシェルでも、こう書く。
+2. 条件の中の演算子（`==` など）は、前と後ろに、空白を入れて書くこと（`tcp.port == 80`。`tcp.port==80` とは書かない）。値は、演算子の右に書くこと（`http.request.uri.path == "/status"`。`"/status" == http.request.uri.path` とは書かない）。どのシェルでも、こう書く。
 3. 条件に `"` を書いたときは、結果の `tshark.args` の中の条件（`-Y` のすぐ後ろ）が、書いたとおりかを確かめること。結果には、tshark に届いた引数が、そのまま入っている（REQ-608）。違っていたら、その結果を使わずに、書き方を直して、もう一度動かす。
 
 | シェル | 条件の書き方 | 確かめたか |
 | --- | --- | --- |
 | bash（Linux） | `--filter 'http.request.uri contains "/status"'` | 確かめた（M14） |
-| Git Bash（Windows） | 上と同じ | まだ。Git Bash は、`/` で始まる値を、Windows の場所に書き換える（embedded-debug-kit の文書）。ただし、引数の中で、初めの `/` より前に空白があれば、書き換えない見込みである（M19）。演算子の前後に空白を入れて書いた条件は、これに当たるので、そのまま届く見込みである。空白を入れずに書いた条件（`http.request.uri.path=="/status"` など）は、書き換えられる見込みである（M19）。だから、空白を入れて書く（上の2番）。実物の Git Bash では、まだ確かめていない。CI の最初の実行で確かめる（9.5） |
+| Git Bash（Windows） | 上と同じ | まだ。Git Bash は、`/` で始まる値を、Windows の場所に書き換える（embedded-debug-kit の文書）。ただし、引数の中で、初めの `/` より前に空白があれば、書き換えない見込みである（M19）。演算子の前後に空白を入れ、値を演算子の右に書いた条件は、これに当たるので、そのまま届く見込みである。空白を入れずに書いた条件（`http.request.uri.path=="/status"` など）は、書き換えられる見込みである。空白を入れても、値を先に書いた条件（`"/status" == http.request.uri.path` など）は、書き換えられる見込みである（M19）。だから、上の2番のとおりに書く。実物の Git Bash では、まだ確かめていない。CI の最初の実行で確かめる（9.5） |
 | PowerShell 7.3 以上 | 上と同じ | まだ。そのまま届く見込みである |
 | それより古い PowerShell（Windows PowerShell 5.1 など） | 条件の中の `"` を、`\"` と書く。`--filter 'http.request.uri contains \"/status\"'` | まだ。この PowerShell は、引数の中の `"` を落とす（embedded-debug-kit の文書）。`\"` と書けば届く見込みである |
 
@@ -1169,7 +1170,7 @@ SKILL.md の `## 報告の形` に、次の形を書く（REQ-703）。
 | tshark は、スクリプトの中の `subprocess.run` だけで動かす | `subprocess.run` を差し替えて、偽の結果を返す。渡された引数を記録する |
 | tshark は、`shutil.which("tshark")` と、定数 `TSHARK_PLACES`（決まった場所の並び）で探す | 差し替えて、「見つからない」「決まった場所にある」「作業フォルダにある」を作る |
 | 定数 `TIME_LIMIT` が 90 である | 小さい値に差し替えて、実物の tshark を時間切れにする |
-| `runs_as_linux_root()` という関数がある。Linux の root のユーザーか root のグループとして動かされているときに `True` を、ほかのときに `False` を返す（5.2）。スクリプトは、root かどうかを知りたいときに、毎回、この関数を呼ぶ | 差し替えて、「root である」「root でない」を作る。関数そのものは、`sys.platform`、`os.getuid`、`os.getgid` を差し替えて確かめる |
+| `runs_as_linux_root()` という関数がある。Linux の root のユーザーか root のグループとして動かされているときに `True` を、ほかのときに `False` を返す（5.2）。スクリプトは、root かどうかを知りたいときに、毎回、この関数を呼ぶ | 差し替えて、「root である」「root でない」を作る。関数そのものは、`sys.platform` と、`os.getuid`、`os.geteuid`、`os.getgid`、`os.getegid` を差し替えて確かめる。`win32` のときは、スクリプトの `os` を使えなくして、4つに触れないことも確かめる |
 
 テストの中でスクリプトを動かす道具は、2つである。
 
@@ -1180,8 +1181,8 @@ Linux で、root のユーザーか root のグループで動かすと、tshark
 
 - 実物の tshark に Lua を読ませるところは、root では飛ばす。`test_lua_dissector` と `test_personal_lua_is_not_loaded` は、全部を飛ばす。`test_broken_lua_is_an_error` は、実物の tshark に、書き方の誤った Lua を読ませるところだけを飛ばし、飛ばしたと記録する。root かどうかは、テストも、自分で見分ける（`os.getuid` がある OS で、`os.getuid()` か `os.getgid()` が 0 のとき）。
 - 偽の tshark に `--lua` を渡すところは、スクリプトの `runs_as_linux_root` を、`False` を返すものに差し替えて動かす。root でも、確かめられる。
-- F18 は、`runs_as_linux_root` を、`True` を返すものに差し替えて確かめる。root でなくても、Windows でも、確かめられる。
-- F7（開けない Lua ディセクタ）は、何も差し替えずに、root でも確かめる。F7 は、F18 より先に確かめるからである（5.2）。
+- F18 は、`runs_as_linux_root` を、`True` を返すものに差し替えて確かめる。root でなくても、確かめられる。Windows でも、確かめられる見込みである（Windows では、まだ動かしていない。CI の最初の実行で分かる。計測の計画）。
+- F7（開けない Lua ディセクタ）は、root でも確かめる。F7 と F18 は、結果の形が同じである（3.9）。`test_failures_explain_what_to_check` は、何も差し替えずに、別のプロセスで動かす。F7 は、F18 より先に確かめるので、root でも F7 になる（5.2）。`message` に `none.lua` があることで、F18 と見分ける。結果の形だけを見るところ（`test_broken_lua_is_an_error`）は、`runs_as_linux_root` を、`False` を返すものに差し替えて動かす。
 
 ### 9.2 合成のキャプチャ
 
@@ -1380,7 +1381,7 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | `test_only_four_operations` | REQ-021、REQ-602 | 操作がない、知らない操作、知らない引数（`-z io,phs`、`--tshark-args x`、名前を途中まで書いた `--lim 3`）、`--help`、`-h`、ほかの操作の引数（`overview` に `--filter`、`detail` に `--limit`）は、F1 になる。範囲の外の値（`--limit 500`、`--frames 0`）は、F2 と F3 になる。どのときも、tshark は、1回も動かされない（引数の誤りは、tshark を探す前に確かめる。3.2） |
 | `test_paths_with_spaces_and_japanese` | REQ-012 | キャプチャを、名前に空白と日本語のあるフォルダ（`キャプチャ 日本語`）に写して、`overview`、`list`、`detail` を動かす。成功し、`packets` などが正解と合う |
 | `test_check_returns_path_and_version` | REQ-101、REQ-020 | `check` が成功する。項目は `ok`、`message`、`tshark` だけである。`tshark.path` のファイルがある。`tshark.version` が `数.数.数` の形で、4.2 以上である |
-| `test_fixed_places_are_searched` | REQ-102 | Linux では、`TSHARK_PLACES` が、3.6 の表の2つの場所である。`shutil.which` が実物の場所を答え、`TSHARK_PLACES` に tshark でないファイルだけがあるときは、`shutil.which` の答えを使う（PATH が先）。`shutil.which` が「ない」と答え、`TSHARK_PLACES` に実物の場所だけがあるとき、`check` が成功し、`tshark.path` がその場所になる。`shutil.which` が、今いるフォルダの中の場所を答えたときは、それを使わず、`TSHARK_PLACES` のものを使う。さらに、一時フォルダに、動かすと目印のファイルを作る `tshark`（Windows では `tshark.bat`）を置き、そのフォルダを PATH の先頭にも入れて、そのフォルダで `check` を動かす（Linux の `shutil.which` は、PATH にあるフォルダだけを探すため）。一時フォルダの場所は、シンボリックリンクをたどった後の形（`os.path.realpath`）で使う（PATH に書く場所と、今いるフォルダが、どの PC でも同じ文字になる）。成功し、`tshark.path` はそのフォルダの外で、目印のファイルはできていない。Linux では、続けて、PATH の先頭を、そのフォルダを指すシンボリックリンクに替えて、もう一度 `check` を動かす。成功し、目印のファイルはできていない（作業フォルダにあるかどうかは、実際の場所で比べる。3.6） |
+| `test_fixed_places_are_searched` | REQ-102 | Linux では、`TSHARK_PLACES` が、3.6 の表の2つの場所である。`shutil.which` が実物の場所を答え、`TSHARK_PLACES` に tshark でないファイルだけがあるときは、`shutil.which` の答えを使う（PATH が先）。`shutil.which` が「ない」と答え、`TSHARK_PLACES` に実物の場所だけがあるとき、`check` が成功し、`tshark.path` がその場所になる。`shutil.which` が、今いるフォルダの中の場所を答えたときは、それを使わず、`TSHARK_PLACES` のものを使う。さらに、一時フォルダに、動かすと目印のファイルを作る `tshark`（Windows では `tshark.bat`）を置き、そのフォルダを PATH の先頭にも入れて、そのフォルダで `check` を動かす（Linux の `shutil.which` は、PATH にあるフォルダだけを探すため）。一時フォルダの場所は、シンボリックリンクをたどった後の形（`os.path.realpath`）で使う（PATH に書く場所と、今いるフォルダが、どの PC でも同じ文字になる）。成功し、`tshark.path` はそのフォルダの外で、目印のファイルはできていない。Linux では、続けて、PATH の先頭を、そのフォルダを指すシンボリックリンクに替えて、もう一度 `check` を動かす。成功し、目印のファイルはできていない（作業フォルダにあるかどうかは、実際の場所で比べる。3.6）。最後に、目印のファイルを作る `tshark` を、2つ目の一時フォルダに移す。作業フォルダには、それを指す、`tshark` という名前のシンボリックリンクを置く。PATH の先頭を作業フォルダに戻して、`check` を動かす。これも成功し、目印のファイルはできていない（見つかったファイルそのものは、たどらない。3.6） |
 | `test_install_hint_when_not_found` | REQ-103 | `shutil.which` が「ない」と答え、`TSHARK_PLACES` が空のとき、F4 になる。`message` に、Linux では `apt`、Windows では `wireshark.org` がある。tshark は動かされない |
 | `test_overview_facts` | REQ-201 | `tcp_normal.pcap`、`tcp_retx_rst.pcap`、`tcp_connect_fail.pcap`、`toyp.pcap` の概観が、9.2 の正解（パケットの数、期間、リンクの種類、内訳、通信相手の組）と合う。`tcp_normal.pcap` の内訳の `depth` は、順に 0、1、2、3、4 である。テストの中で作った、パケットが 0 個のキャプチャは、成功で、`packets` 0、`duration_seconds` 0.0、`link_types` は `[]` |
 | `test_overview_warnings` | REQ-201 | `tcp_retx_rst.pcap` と `tcp_connect_fail.pcap` の警告の件数が、9.2 の正解と合う。`tcp_normal.pcap` に、再送の警告も、`Errors` と `Warns` もない。`toyp.pcap` に、警告がない。テストの中で作った ICMP のエコー要求のキャプチャ（応答はない）では、`level` が `Warns` で、`summary` に `No response` を含むものが、`count` 1 の1件である（2回読む方式でないと、出ない）。テストの中で作った、重複 ACK が続くキャプチャ（下の表）では、`summary` が `Duplicate ACK (#N)` で終わるものが、`level` は `Notes`、`count` は 3 の1件だけで、`retransmission` を含むものが `count` 1 である。さらに、偽の tshark が、下の4行の警告を返すと、`warnings` は3件になる（下） |
@@ -1404,8 +1405,8 @@ TOYP は、機器がサーバーに温度を伝える、テスト用のプロト
 | `test_reading_by_the_protocol_spec` | REQ-501 | `toyp.pcap` の5番で、`detail --hex` の `text` に `54 50 01 00 03 ff` と `Data: 5450010003fff173656e736f722d41` があり、列 `udp.payload` が `5450010003fff173656e736f722d41` である（仕様書と照らすための16進を取れる）。列 `udp.payload` は、9個とも、9.2 の表の16進と同じで、どの行も `protocol` は `UDP` である |
 | `test_lua_dissector` | REQ-511、REQ-302 | `toyp.lua` を、名前に空白と日本語のあるフォルダ（`lua 日本語`）に写して、`--lua` に渡す。概観、一覧、詳細が、9.2 の正解（Lua あり）と合う。`--lua` を2回書いても動く（2つ目は、テストの中で作った、空の Lua のファイル）。`tshark.args` に、`-X` と `lua_script:` ＋ 場所が、書いた順に2組ある |
 | `test_only_the_given_lua_is_passed` | REQ-512、REQ-513 | `subprocess.run` に渡された引数を記録する。`--lua` がないとき、`-X` はない。あるとき、`-X` の値は `lua_script:` ＋ 渡した場所で、渡した数だけある。中身が Lua でないファイル（でたらめなバイト）でも、スクリプトは断らずに、tshark に渡す。`--lua` を渡すところは、`runs_as_linux_root` を、`False` を返すものに差し替えて動かす（9.1） |
-| `test_broken_lua_is_an_error` | REQ-514 | 書き方の誤った Lua のファイル（`local x = (`）を作って、実物の tshark に渡すと、F9（終了コード 2）。`tshark_message` に `Lua` がある。root では、ここだけを飛ばし、飛ばしたと記録する（9.1）。ここから後ろは、root でも確かめる。ないファイルと、フォルダは、F7（終了コード 2）で、キャプチャを読む tshark は動かされない。結果の `tshark.args` は `["--version"]` である（3.9）。その後ろの、偽の tshark を使うところは、どれも、`runs_as_linux_root` を、`False` を返すものに差し替えて動かす（9.1）。まず、F9 にしない場合を3つ確かめる（3.7）。`--lua` があり、標準エラー出力が `tshark: a note about Lua` のとき。`--lua` がなく、標準エラー出力が `tshark: Lua: note` のとき。`--lua` があり、標準エラー出力が `note: tshark: Lua: x` のとき（`tshark: Lua: ` が、行の先頭ではなく、途中にある）。どれも、成功である。最後に、`--lua` があり、偽の tshark が、終了コード 0 で、標準エラー出力に `tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>`（M9 のメッセージ）を出すと、`list`、`overview`、`detail` のどれでも F9 で、`tshark_message` に `'(' expected` がある（3.7 の確かめは、どの操作にもかかる）。Lua の行が2行目にあり（1行目は `tshark: note`、3行目は `tshark: last`）、偽物の終了コードが 99 のときも、F9 である（Lua の行は、どの行にあっても見つける。終了コードより先に見る。3.7。実物の tshark でも、Lua の行の後ろに別の行が続き、この順で結果が変わる。M9）。このときの `tshark_message` に、3行目の `tshark: last` がある（Lua の行だけでなく、tshark が出したものの先頭 500 文字を入れる。3.3） |
-| `test_lua_as_root_is_refused` | REQ-515 | まず、root の見分け方を確かめる。スクリプトから見える `sys.platform`、`os.getuid`、`os.getgid` を差し替えて、`runs_as_linux_root()` を呼ぶ。（OS の名前、ユーザーの番号、グループの番号）が、（`linux`、0、0）、（`linux`、0、1000）、（`linux`、1000、0）なら `True`。（`linux`、1000、1000）、（`win32`、0、0）、（`darwin`、0、0）なら `False` である（5.2）。次に、`runs_as_linux_root` を、`True` を返すものに差し替え、実物の tshark の呼び出しを記録する。`overview`、`list`、`detail --frames 1` に `--lua toyp.lua` を付けると、どれも F18（終了コード 2）で、結果の `tshark.args` は `["--version"]`、`message` に `root` と「管理者でないユーザー」があり、結果に `packets`、`rows`、`frames` がない。記録した呼び出しは、3回とも、版の確かめだけである（キャプチャを読む tshark は、動かされない）。`--lua` に、ないファイル（`none.lua`）を渡すと、F7 になる（F7 が先。5.2）。F7 と F18 は、結果の形が同じなので、`message` に `none.lua` があり、「管理者でないユーザー」がないことで見分ける。`--lua` を付けなければ、3つの操作も、`check` も、成功する。最後に、テストを動かしているのが、本当に Linux の root のときだけ（9.1 の見分け方で root で、`sys.platform` が `linux`）、何も差し替えずに、別のプロセスで `list toyp.pcap --lua toyp.lua` を動かす。F18 で、`message` に「管理者でないユーザー」がある |
+| `test_broken_lua_is_an_error` | REQ-514 | 書き方の誤った Lua のファイル（`local x = (`）を作って、実物の tshark に渡すと、F9（終了コード 2）。`tshark_message` に `Lua` がある。root では、ここだけを飛ばし、飛ばしたと記録する（9.1）。ここから後ろは、root でも確かめる。どれも、`runs_as_linux_root` を、`False` を返すものに差し替えて動かす（9.1）。ないファイルと、フォルダは、F7（終了コード 2）で、キャプチャを読む tshark は動かされない。結果の `tshark.args` は `["--version"]` である（3.9）。F7 と F18 は、結果の形が同じである。差し替えておくので、root でも、F7 だと分かる。その後ろは、偽の tshark を使う。まず、F9 にしない場合を3つ確かめる（3.7）。`--lua` があり、標準エラー出力が `tshark: a note about Lua` のとき。`--lua` がなく、標準エラー出力が `tshark: Lua: note` のとき。`--lua` があり、標準エラー出力が `note: tshark: Lua: x` のとき（`tshark: Lua: ` が、行の先頭ではなく、途中にある）。どれも、成功である。最後に、`--lua` があり、偽の tshark が、終了コード 0 で、標準エラー出力に `tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>`（M9 のメッセージ）を出すと、`list`、`overview`、`detail` のどれでも F9 で、`tshark_message` に `'(' expected` がある（3.7 の確かめは、どの操作にもかかる）。Lua の行が2行目にあり（1行目は `tshark: note`、3行目は `tshark: last`）、偽物の終了コードが 99 のときも、F9 である（Lua の行は、どの行にあっても見つける。終了コードより先に見る。3.7。実物の tshark でも、Lua の行の後ろに別の行が続き、この順で結果が変わる。M9）。このときの `tshark_message` に、3行目の `tshark: last` がある（Lua の行だけでなく、tshark が出したものの先頭 500 文字を入れる。3.3） |
+| `test_lua_as_root_is_refused` | REQ-515 | まず、root の見分け方を確かめる。スクリプトから見える `sys.platform` と、4つの番号（`os.getuid`、`os.geteuid`、`os.getgid`、`os.getegid`）を差し替えて、`runs_as_linux_root()` を呼ぶ。`linux` で、4つとも 0 なら `True`。`linux` で、4つのうち1つだけが 0 で、残りが 1000 のときも、どれが 0 でも `True`（4通り。実際の番号だけが 0 のときも、実効の番号だけが 0 のときも、root と見る）。`linux` で、4つとも 1000 なら `False`。`linux` で、実際の番号が 1000、実効の番号が 1001 のとき（ユーザーも、グループも）も、`False`（番号が違っていても、どれも 0 でなければ、root ではない）。`win32` と `darwin` では、4つとも 0 でも `False` である（5.2）。`win32` では、スクリプトの `os` を使えなくしても、`False` を返す（先に OS を見て、4つの関数には触れない。5.2）。次に、`runs_as_linux_root` を、`True` を返すものに差し替え、実物の tshark の呼び出しを記録する。`overview`、`list`、`detail --frames 1` に `--lua toyp.lua` を付けると、どれも F18（終了コード 2）で、結果の `tshark.args` は `["--version"]`、`message` に `root` と「管理者でないユーザー」があり、結果に `packets`、`rows`、`frames` がない。記録した呼び出しは、3回とも、版の確かめだけである（キャプチャを読む tshark は、動かされない）。`--lua toyp.lua --lua none.lua`（開けるファイルの後ろに、ないファイル）を渡すと、F7 になる（F7 が先。どのファイルも、F18 より先に確かめる。3.7、5.2）。F7 と F18 は、結果の形が同じなので、`message` に `none.lua` があり、「管理者でないユーザー」がないことで見分ける。`--lua` を付けなければ、3つの操作も、`check` も、成功する。最後に、テストを動かしているのが、本当に Linux の root のときだけ（9.1 の見分け方で root で、`sys.platform` が `linux`）、何も差し替えずに、別のプロセスで `list toyp.pcap --lua toyp.lua` を動かす。F18 で、`message` に「管理者でないユーザー」がある |
 | `test_no_shell` | REQ-601 | `subprocess.run` の呼び出しを記録する。1つ目の引数はリストである。`shell` は渡されていないか、`False` である。`stdin` は `subprocess.DEVNULL` である（標準入力は、つながない。3.7）。`encoding` は `utf-8`、`errors` は `replace` である（3.7 の決まった形）。どれも、版の確かめと、キャプチャを読むものの、両方の呼び出しで見る。条件 `frame.number == 1; touch x` は、1つの引数のまま渡る（F13 になり、`x` というファイルはできない） |
 | `test_tshark_arguments_are_fixed` | REQ-602 | 3つの操作について、記録した引数の並びが、4章の並びと、1つずつ同じである（下の表）。`--decode-as` と `--lua` を付けた形も、3つの操作のどれでも比べる（3.7 の、初めの並び）。`runs_as_linux_root` は、`False` を返すものに差し替えておく（9.1） |
 | `test_time_limit` | REQ-604 | `subprocess.run` が時間切れを起こすように差し替えると、F8（終了コード 1）。結果に `rows`、`frames`、`packets` がない。記録した呼び出しは、どれも `timeout` が 90 である。さらに、`TIME_LIMIT` を 0.001 に差し替えて実物を動かすと、F8 になる。どちらのときも、標準エラー出力は空である（思わぬ誤り F16 は、結果の形が F8 と同じなので、ここで見分ける。3.5） |

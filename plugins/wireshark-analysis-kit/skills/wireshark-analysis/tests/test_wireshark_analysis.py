@@ -632,6 +632,15 @@ class CheckTest(unittest.TestCase):
                 env = dict(os.environ, PATH=os.path.join(tmp, "link") + os.pathsep + os.environ.get("PATH", ""))
                 success(run("check", cwd=tmp, env=env))
                 self.assertFalse(os.path.exists(os.path.join(tmp, "ran")))
+                # 作業フォルダの tshark が、ほかのフォルダのプログラムを指すシンボリックリンクでも、使わない。
+                # 見つかったファイルそのものは、たどらないからである（設計書の 3.6）。
+                # 目印を作る tshark を、2つ目のフォルダに移し、作業フォルダには、それを指すリンクを置く
+                with tempfile.TemporaryDirectory() as other:
+                    os.replace(os.path.join(tmp, "tshark"), os.path.join(other, "tshark"))
+                    os.symlink(os.path.join(other, "tshark"), os.path.join(tmp, "tshark"))
+                    env = dict(os.environ, PATH=tmp + os.pathsep + os.environ.get("PATH", ""))
+                    success(run("check", cwd=tmp, env=env))
+                self.assertFalse(os.path.exists(os.path.join(tmp, "ran")))
 
     def test_install_hint_when_not_found(self):
         """REQ-103：tshark が見つからないときは、OS ごとの入れ方の案内を返す。"""
@@ -1076,9 +1085,10 @@ class ProprietaryProtocolTest(unittest.TestCase):
                 broken = write_file(tmp, "broken.lua", b"local x = (\n")
                 result = failure("F9", run("list", TOYP, "--lua", broken))
                 self.assertIn("Lua", result["tshark_message"])
-            # ないファイルと、フォルダは、スクリプトが先に見つける
+            # ないファイルと、フォルダは、スクリプトが先に見つける。
+            # F7 と F18 は、結果の形が同じである。root でも F7 だと分かるように、スクリプトには、root でないと答えさせる
             patch, calls = spy_tshark()
-            with patch:
+            with patch, as_root(False):
                 result = failure("F7", run_main("list", TOYP, "--lua", os.path.join(tmp, "none.lua")))
                 failure("F7", run_main("list", TOYP, "--lua", tmp))
         # 動かしたのは、版の確かめだけ。キャプチャを読む tshark は、動かされない。結果の args も、版の確かめのものである
@@ -1114,19 +1124,30 @@ class ProprietaryProtocolTest(unittest.TestCase):
     def test_lua_as_root_is_refused(self):
         """REQ-515：Linux の root で動かされていて、Lua ディセクタが指定されたときは、キャプチャを読まずに、失敗にする。"""
         wa = load(SCRIPT)
-        # root かどうかの見分け方（設計書の 5.2）。Linux で、ユーザーかグループの番号が 0 のときだけ、root である。
-        # スクリプトから見える OS の名前と、ユーザーとグループの番号を、差し替えて確かめる。
-        # Windows には os.getuid と os.getgid がないので、create=True を付けて、ないときは作らせる
-        for platform, uid, gid, wanted in (("linux", 0, 0, True), ("linux", 0, 1000, True), ("linux", 1000, 0, True),
-                                           ("linux", 1000, 1000, False), ("win32", 0, 0, False),
-                                           ("darwin", 0, 0, False)):
-            with self.subTest(platform=platform, uid=uid, gid=gid):
+        # root かどうかの見分け方（設計書の 5.2）。Linux で、4つの番号のどれかが 0 のときだけ、root である。
+        # 4つの番号は、ユーザーの実際の番号（uid）と実効の番号（euid）、グループの実際の番号（gid）と実効の番号（egid）である。
+        # スクリプトから見える OS の名前と、4つの番号を、差し替えて確かめる。
+        # 全部が 0 のとき、1つだけが 0 のとき（4通り）、どれも 0 でないとき、Linux でないときを見る。
+        # 実際の番号と実効の番号が違っていても、どれも 0 でなければ、root ではない（1000 と 1001 の行）。
+        # Windows には os.getuid などがないので、create=True を付けて、ないときは作らせる
+        for platform, uid, euid, gid, egid, wanted in (
+                ("linux", 0, 0, 0, 0, True), ("linux", 0, 1000, 1000, 1000, True), ("linux", 1000, 0, 1000, 1000, True),
+                ("linux", 1000, 1000, 0, 1000, True), ("linux", 1000, 1000, 1000, 0, True),
+                ("linux", 1000, 1000, 1000, 1000, False), ("linux", 1000, 1001, 1000, 1001, False),
+                ("win32", 0, 0, 0, 0, False), ("darwin", 0, 0, 0, 0, False)):
+            with self.subTest(platform=platform, uid=uid, euid=euid, gid=gid, egid=egid):
                 # OS の名前を差し替えておくのは、runs_as_linux_root を呼ぶ1行の間だけにする
                 with mock.patch.object(wa.os, "getuid", lambda: uid, create=True), \
+                        mock.patch.object(wa.os, "geteuid", lambda: euid, create=True), \
                         mock.patch.object(wa.os, "getgid", lambda: gid, create=True), \
+                        mock.patch.object(wa.os, "getegid", lambda: egid, create=True), \
                         mock.patch.object(wa.sys, "platform", platform):
                     got = wa.runs_as_linux_root()
                 self.assertEqual(got, wanted)
+        # Windows には、4つの関数がない。先に OS を見るので、スクリプトの os を使えなくしても、False を返す（設計書の 5.2）
+        with mock.patch.object(wa, "os", None), mock.patch.object(wa.sys, "platform", "win32"):
+            got = wa.runs_as_linux_root()
+        self.assertIs(got, False)
         # ここからは、スクリプトに、Linux の root で動かされていると答えさせる。実物の tshark の呼び出しを、記録する
         operations = (["overview", TOYP], ["list", TOYP], ["detail", TOYP, "--frames", "1"])
         patch, calls = spy_tshark()
@@ -1142,8 +1163,10 @@ class ProprietaryProtocolTest(unittest.TestCase):
             # 動かしたのは、版の確かめだけ。キャプチャを読む tshark は、動かされない
             self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"]] * 3)
             # 開けない Lua ディセクタは、root でも F7 である。F7 を、F18 より先に確かめる（設計書の 5.2）。
+            # 開けるファイルの後ろに書いても、同じである。どのファイルも、F18 より先に確かめる（設計書の 3.7）。
             # F7 と F18 は、結果の形が同じである。message の目印の言葉で見分ける
-            result = failure("F7", run_main("list", TOYP, "--lua", os.path.join(CAPTURES, "none.lua")))
+            missing = os.path.join(CAPTURES, "none.lua")
+            result = failure("F7", run_main("list", TOYP, "--lua", TOYP_LUA, "--lua", missing))
             self.assertIn("none.lua", result["message"])
             self.assertNotIn("管理者でないユーザー", result["message"])
             # --lua がなければ、root でも断らない。check も断らない
