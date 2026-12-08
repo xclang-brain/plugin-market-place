@@ -111,6 +111,11 @@ class SkillTextTest(unittest.TestCase):
         for example in examples:
             if example not in rows[0]:
                 self.fail(f"SKILL.md の表の、first-look.md の行に、依頼の例「{example}」がありません")
+        # 手引きが、ほかの手引きの節を「[tcp.md](tcp.md) の「…」」の形で指しているときは、その節が、指された手引きにある
+        for path in GUIDES:
+            for name, heading in re.findall(r"\]\(([a-z-]+\.md)\) の「([^」]+)」", self.read(path)):
+                headings = [found for found, _ in sections(self.read(SKILL / "reference" / name))]
+                self.assertIn(f"## {heading}", headings, f"{path.name} が指している、{name} の節")
 
     def test_command_form(self):
         """REQ-014、REQ-021：SKILL.md の「コマンド」の節に、uv での動かし方が、決めた形で書いてある。
@@ -148,7 +153,8 @@ class SkillTextTest(unittest.TestCase):
         self.assertEqual([line for line in body.splitlines() if line.startswith("## ")],
                          ["## 問い", "## キャプチャの事実", "## 所見", "## 観測したこと", "## 推定したこと",
                           "## このキャプチャからは判断できないこと"], "「報告の形」の形の中の見出し")
-        self.words_in_section("## 報告の形", ["- 根拠のフレーム番号：", "- 出した条件：", "- 件数：",
+        self.words_in_section("## 報告の形", ["- ファイル：", "- パケットの数：", "- 期間：",
+                                            "- 根拠のフレーム番号：", "- 出した条件：", "- 件数：",
                                             "この名前と順のまま", "6つとも使う", "足さない。入れ替えない",
                                             "「問い」の中に、短く書く", "見出しの代わりになる行も、足さない",
                                             "当てはまる項目に続けて書く", "どの所見でも、省かない",
@@ -199,7 +205,8 @@ class SkillTextTest(unittest.TestCase):
 
     def test_lua_rules(self):
         """REQ-512：SKILL.md の「してはいけないこと」に、Lua ディセクタの決まりが書いてある。"""
-        self.words_in_section(LAST, ["Lua ディセクタを書かない", "利用者が場所を伝えたものだけ"])
+        self.words_in_section(LAST, ["Lua ディセクタを書かない", "利用者が場所を伝えたものだけを、`--lua` に渡す",
+                                     "インターネットから取った Lua を渡さない"])
 
     def test_other_prohibitions(self):
         """REQ-018、REQ-602、REQ-603、REQ-704：SKILL.md の「してはいけないこと」に、残りの決まりが書いてある。
@@ -210,7 +217,7 @@ class SkillTextTest(unittest.TestCase):
         文が、誤って消えるのを防ぐ。AI がそのとおりにふるまうかは、AI を動かす試験で確かめる。
         """
         self.words_in_section(LAST, ["tshark を直接動かさない", "件数を自分で数えない", "全部を見た結果として伝えない",
-                                     "証明として扱わない", "キャプチャを書き換えない", "約束しない", "セキュリティの判断",
+                                     "証明として扱わない", "キャプチャを書き換えない", "約束しない", "セキュリティの判断をしない",
                                      "`2>/dev/null` を足さない", "依頼に合わない手引きを読まない",
                                      "読んだ手引きが指している節は、読む", "見出しを、足さない"])
 
