@@ -52,7 +52,8 @@ jobs:
       # 入れ損ねたまま進まないように、先に確かめる。版も、ここで記録に残る
       - name: tshark を使えることを確かめる
         run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
-      # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル）。合否には関わらない
+      # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル）。合否には関わらない。
+      # Windows では、ユーザーが管理者の権限を持つかと、PATH に tshark があるかも、記録に残す（実測の記録の M20）
       - name: 版を記録に残す（Linux）
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -71,6 +72,10 @@ jobs:
           "PowerShell 7: " + $PSVersionTable.PSVersion.ToString()
           powershell -NoProfile -Command '"Windows PowerShell: " + $PSVersionTable.PSVersion.ToString()'
           & "$env:ProgramFiles\Git\bin\bash.exe" --version
+          $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+          "Administrator: " + $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $found = Get-Command tshark -ErrorAction SilentlyContinue
+          "tshark on PATH: " + $(if ($found) { $found.Source } else { "(not found)" })
       - name: スキルのテスト
         working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
         run: python -m unittest discover -s tests -v
@@ -88,7 +93,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: python -m unittest discover -s tests/docs -v
       # SKILL.md が「書かない」と決めた書き方（演算子の前後に空白のない条件）を、Git Bash がどう変えるかを、記録に残す。
-      # テストではない。合否には関わらない（実測の記録の、計測の計画）
+      # テストではない。合否には関わらない（最初の結果は、実測の記録の M20 にある）
       - name: 参考：空白のない条件を、Git Bash から渡したときの結果（Windows）
         if: ${{ runner.os == 'Windows' && !cancelled() }}
         continue-on-error: true

@@ -403,15 +403,17 @@ class CommonTest(unittest.TestCase):
         # どちらにも、frame.number == 4 を付ける。tshark 4.4 からは、HTTP の応答のパケットにも、
         # 要求の URI（http.request.uri）が付く。付けないと、1つ目の条件に、応答の5番も合う（実測の記録の M20）。
         # どちらも、演算子の前後に空白を入れて書く（設計書の 7.1 の書き方）。" で囲んだ値は、/ で始まる。
-        # Git Bash は、/ で始まる値を書き換える。ただし、引数の中で、初めの / より前に空白があるか、
-        # 引数に ? があれば、書き換えない見込みである（実測の記録の M19）。
+        # Git Bash は、/ で始まる値を書き換える。ただし、引数の中で、初めの / より前に空白があれば、書き換えない
+        # （実測の記録の M19、M20）。引数に ? があっても、書き換えない見込みである（M19）。
         # 1つ目は、空白と ? の両方を持つ。2つ目は、? を持たない。書き換えを防ぐのは、空白だけである。
-        # 2つ目も通れば、空白を入れる書き方だけで足りると分かる
+        # 2つ目も通るので、空白を入れる書き方だけで足りると分かる（M20）
         conditions = ('frame.number == 4 && http.request.uri == "/status?n=01"',
                       'frame.number == 4 && http.request.uri.path == "/status"')
-        # ファイルに書く1行（設計書の 9.5）。場所と条件は、'…' で囲む
-        form = "'%s' '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
-        places = (sys.executable, SCRIPT, NORMAL)
+        # ファイルに書く1行（設計書の 9.5）。SKILL.md の「コマンド」の形で、uv を通して動かす。
+        # AI が動かすのは、この形である。uv が Python に引数を渡すときにも、条件が変わらないことを見る。
+        # 場所と条件は、'…' で囲む
+        form = "uv run --no-project --no-config '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
+        places = (SCRIPT, NORMAL)
         ps_args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]  # PowerShell に渡す引数
         # 試すものを並べる。1つ分は、
         # (シェルの名前, シェルの場所, シェルに渡す引数, ファイルの名前, ファイルの文字コード, ファイルの中身, 条件) である。
@@ -731,8 +733,8 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual((result["packets"], result["duration_seconds"], result["link_types"]), (0, 0.0, []))
 
     def test_overview_drops_the_frame_layer(self):
-        """REQ-201：tshark 4.6 は、内訳のいちばん外に frame の層を出す。どの版でも、同じ結果を返す。"""
-        # tshark 4.6 の内訳の形（実測の記録の M20）。4.2 と 4.4 には、frame の行がなく、eth がいちばん外である。
+        """REQ-201：tshark が、内訳のいちばん外に frame の層を出しても、出さなくても、同じ結果を返す。"""
+        # tshark 4.6 の内訳の形（実測の記録の M20）。4.2 は、ふつうは frame の行を出さず、eth がいちばん外である。
         # 2つ目のリンクの種類（can）も入れて、frame の下の層が、どれも、いちばん外になることを見る
         phs = """
 ===================================================================
@@ -768,6 +770,18 @@ frame                                    frames:10 bytes:700
         self.assertEqual([(p["depth"], p["name"]) for p in result["protocols"]],
                          [(0, "frame"), (1, "eth"), (2, "ip"), (3, "udp"), (4, "data"), (0, "can"), (1, "data")])
         self.assertEqual(result["link_types"], ["frame", "can"])
+        # tshark 4.2 も、frame のフィールドを読む Lua ディセクタを渡すと、frame の行を出す（実測の記録の M20）。
+        # 実物の tshark で、そういう Lua ディセクタを渡しても、リンクの種類が eth のままであることを見る。
+        # root では、tshark が Lua を読み込まないので、ここだけを飛ばす。黙って外さずに、飛ばしたと記録する
+        with self.subTest("実物の tshark に、frame のフィールドを読む Lua を渡す"):
+            if AS_ROOT:
+                self.skipTest(SKIPPED_AS_ROOT)
+            with tempfile.TemporaryDirectory() as tmp:
+                lua = write_file(tmp, "frame_len.lua", b'local frame_len = Field.new("frame.len")\n')
+                result = success(run("overview", TOYP, "--lua", lua))
+            self.assertEqual(result["link_types"], ["eth"])
+            self.assertEqual([(p["depth"], p["name"]) for p in result["protocols"]],
+                             [(0, "eth"), (1, "ip"), (2, "udp"), (3, "data")])
 
     def test_overview_warnings(self):
         """REQ-201：概観は、警告の種類ごとの件数を返す。数字だけが違う警告は、1件にまとめる。"""
@@ -1047,6 +1061,21 @@ class ListTest(unittest.TestCase):
         with patch:
             row = success(run_main("list", NORMAL))["rows"][0]
         self.assertEqual(row[2:4], ["s" * 120, "d" * 120 + "...[cut 1 chars]"])
+
+    def test_control_characters_in_values(self):
+        """REQ-015：値の中の改行、復帰、タブで、行やセルが分かれない。tshark が、\\ を付けた文字に書き換える。"""
+        # syslog のメッセージに、改行、復帰、タブ、\ を入れる。メッセージは、足した列（syslog.msg）と、info の列に出る
+        with tempfile.TemporaryDirectory() as tmp:
+            packet = mc.udp(0, mc.DEVICE, 49200, mc.SERVER, 514, b"<134>a\nb\rc\td\\e")
+            result = success(run("list", write_file(tmp, "ctrl.pcap", mc.pcap([packet])), "--columns", "syslog.msg"))
+        self.assertEqual((result["total"], len(result["rows"])), (1, 1))
+        info, message = result["rows"][0][6:]
+        # 改行、復帰、タブは、\n、\r、\t の2文字になる。値の中の \ は、tshark 4.2 では、1文字のままである。
+        # tshark 4.4 からは、-T fields が、値の中の \ を \\ の2文字にする（実測の記録の M4、M20）。
+        # info の列は、tshark が、列を作るときに、先に \n などに書き換えている。その \ も、4.4 からは2文字になる
+        old = tuple(int(number) for number in result["tshark"]["version"].split(".")[:2]) < (4, 4)
+        self.assertEqual(message, "a\\nb\\rc\\td\\e" if old else "a\\nb\\rc\\td\\\\e")
+        self.assertEqual(info, "LOCAL0.INFO: " + ("a\\nb\\rc\\td\\e" if old else "a\\\\nb\\\\rc\\\\td\\\\e"))
 
     def test_bad_filter_and_field_are_errors(self):
         """REQ-307：条件の誤りと、tshark にないフィールドの名前は、失敗として返す。「0件」にしない。"""

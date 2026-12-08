@@ -271,8 +271,9 @@ def do_overview(tshark, options):
                 key = (section, cut(re.sub(r"\b\d+\b", "N", " ".join(row.group(2).split()))))
                 counts[key] = counts.get(key, 0) + int(row.group(1))
     protocols = tables["Protocol Hierarchy Statistics"]
-    # tshark 4.6 は、いちばん外に、どのパケットにもある frame の層を出す。4.2 と 4.4 は、出さない。
-    # どの版でも同じ結果になるように、いちばん外が frame の1つだけのときは、それを外して、深さを1つずつ浅くする
+    # tshark 4.6 は、いちばん外に、どのパケットにもある frame の層を、いつも出す。4.2 は、ふつうは出さないが、
+    # frame のフィールドを読む Lua ディセクタを渡したときは、出す（実測の記録の M20）。
+    # 版や Lua ディセクタで結果が変わらないように、いちばん外が frame の1つだけのときは、それを外して、深さを1つずつ浅くする
     if [protocol["name"] for protocol in protocols if protocol["depth"] == 0] == ["frame"]:
         protocols = [dict(protocol, depth=protocol["depth"] - 1) for protocol in protocols[1:]]
     outermost = [protocol for protocol in protocols if protocol["depth"] == 0]
