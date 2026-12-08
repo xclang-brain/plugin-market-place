@@ -1617,7 +1617,9 @@ class SafetyTest(unittest.TestCase):
         # 長い値（info と URI）は、先頭の 120 文字で切られ、切った文字数が後ろに付く
         info, uri = result["rows"][0][6:]
         self.assertRegex(info, r"^.{120}\.\.\.\[cut \d+ chars\]$")
-        self.assertEqual((len(uri), uri.endswith("...[cut 31 chars]")), (137, True))
+        # 切った文字数は、tshark 4.2 では 31、tshark 4.4 からは 32 である（test_long_values_are_cut に、理由を書いた）
+        self.assertEqual(len(uri), 137)
+        self.assertRegex(uri, r"\.\.\.\[cut 3[12] chars\]$")
         # 制御文字（0x1b と 0x1c）は、そのままのバイトでは出ない。\u001b、\u001c の形になる
         self.assertNotIn("\x1b", line)
         self.assertNotIn("\x1c", line)
