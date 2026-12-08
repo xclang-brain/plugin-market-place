@@ -5,11 +5,11 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 
 ## 確かめた環境
 
-どの節も、次の環境で、2026-12-07 に確かめた。
+どの節も、次の環境で確かめた。M19 のほかは、2026-12-07 に確かめた。
 
 | 項目 | 値 |
 | --- | --- |
-| 日付 | 2026-12-07 |
+| 日付 | 2026-12-07（M19 だけ、2026-12-08） |
 | OS | Ubuntu 24.04.5 LTS（x86_64） |
 | tshark | TShark (Wireshark) 4.2.2（Ubuntu のパッケージ 4.2.2-1.1build3。Lua 5.2.4 つき） |
 | Python | 3.13.18 |
@@ -37,6 +37,7 @@ tshark や CLI の版を上げたら、ここを確かめ直す。
 | M16 | マニフェストの検証 | 2026-12-07 | Claude Code 2.1.337、Ubuntu 24.04.5 |
 | M17 | ポートの割り当てと、フィールドの名前 | 2026-12-07 | 4.2.2、Ubuntu 24.04.5 |
 | M18 | Python が、動かすファイルを探す順（`shutil.which`） | 2026-12-07 | Python 3.13.18 のソースコードを読んだ。Windows では動かしていない |
+| M19 | Git Bash（MSYS2）が、引数を書き換える決まり | 2026-12-08 | MSYS2 のランタイムのソースコードを、Ubuntu 24.04.5 でコンパイルして動かした。tshark は 4.2.2。Windows では動かしていない |
 
 ## コマンドの書き方
 
@@ -741,6 +742,16 @@ tshark -n -r tests/captures/toyp.pcap -X "lua_script:lua 日本語/toyp.lua" -2 
 - ないファイルと、読めないファイルのメッセージは、`tshark: Lua: ` で始まらない。終了コードも 0 である。フォルダでは、メッセージも出ない。
 - Python の `open(場所, "rb")` は、この3つのどれでも、誤り（`OSError` の仲間）になる。ないファイルは `FileNotFoundError`、読めないファイルは `PermissionError`、フォルダは `IsADirectoryError` だった。`os.path.isfile` は、読めないファイルでも `True` を返すので、見分けられない。
 
+書き方の誤った Lua ディセクタ（上の表の1行目のファイル）と、その Lua のフィールドを使う条件を、一緒に渡したとき：
+
+```text
+tshark -n -r tests/captures/toyp.pcap -X lua_script:bad_syntax.lua -2 -Y "toyp.type == 3" -T fields -e frame.number
+```
+
+- 終了コードは 4。標準出力は空。標準エラー出力の1行目は `tshark: Lua: syntax error: bad_syntax.lua:3: '(' expected near <eof>`、2行目は `tshark: Constant expression is invalid.` だった。
+- 条件を `frame.number == 1` に変え、列に `-e toyp.seq` を足すと、終了コードは 1。1行目は同じで、2行目は `tshark: Some fields aren't valid:` だった。
+- Lua ディセクタを読み込めないと、そのフィールドを使う条件や列は、tshark に断られる。終了コードだけを見ると、条件の誤り（4）や、列の誤り（1）と同じである。本当の原因は、標準エラー出力の `tshark: Lua: ` で始まる行で分かる。
+
 同じ Lua ディセクタを、2回渡したとき：
 
 ```text
@@ -1077,6 +1088,44 @@ Python 3.13.18 の標準ライブラリのソースコード（`shutil.py` の `
 - Linux では、今いるフォルダは、PATH に入っていなければ、探されない。
 - 試作は、`shutil.which` が返した場所が、今いるフォルダの中にあるときは、それを使わない。`shutil.which` を差し替えたテストと、今いるフォルダに `tshark` という名前のファイルを置いたテストで、確かめた（Linux で）。Windows での動きは、CI で確かめる。
 
+## M19 Git Bash（MSYS2）が、引数を書き換える決まり
+
+Git Bash は、MSYS2 のランタイムの上で動く。Windows のプログラムを動かすとき、このランタイムが、引数の中の、`/` で始まる値を、Windows の場所に書き換える。その決まりを、ランタイムのソースコードを動かして確かめた。実物の Git Bash では、動かしていない。
+
+- 使ったのは、MSYS2 のランタイムの `winsup/cygwin/msys2_path_conv.cc`（タグ `msys2-3.6.4`）である。タグ `msys2-3.4.10` と `msys2-3.5.7` のものも、中身は同じだった。Git for Windows のランタイム（`git-for-windows/msys2-runtime` の `main`）のものは、1行だけ違う（ASCII でない文字の扱い）。こちらでも動かした。下の結果は、同じだった。
+- 引数を書き換える関数（`convert`）を、Linux でコンパイルして（g++ 13.3.0）、引数を1つずつ渡した。Cygwin の部品は、小さな代わりのものに置き換えた。MSYS のルートは、Git for Windows の入る場所（`C:\Program Files\Git`）とした。
+
+| 引数 | 書き換えた後 |
+| --- | --- |
+| `http.request.uri == "/status?n=01"` | 変わらない |
+| `http.request.uri contains "/status"` | 変わらない |
+| `http.request.uri.path == "/status"` | 変わらない |
+| `http.request.uri=="/status?n=01"` | 変わらない |
+| `http.request.uri.path=="/status"` | `http.request.uri.path=="C:/Program Files/Git/status"` |
+| `frame.number==4&&http.request.uri.path=="/status"` | `frame.number==4&&http.request.uri.path=="C:/Program Files/Git/status"` |
+| `tcp.port==12345,mqtt` | 変わらない |
+| `C:/Users/me/x.pcap` | 変わらない |
+
+- このコードは、引数を先頭から見る。`/` か `\` より先に空白が出てきたら、その引数を書き換えない。条件を、演算子の前後に空白を入れて書くと、これに当たる（1〜3行目）。
+- 引数に、`?`、`*`、`[`、`]`、`'`、`` ` `` のどれかがあるときも、書き換えない。4行目は、空白はないが、`?` があるので、変わらない。ほかの文字は、5行目の値の中に、1つずつ入れて確かめた。
+- 空白も、これらの文字もない条件では、`"` で囲んだ、`/` で始まる値が、書き換えられる（5、6行目）。
+- 環境変数 `MSYS_NO_PATHCONV` に `1` を指定すると、5、6行目の引数も、変わらなかった。
+
+6行目の条件を、実物の tshark に渡したとき（`-n -r tests/captures/tcp_normal.pcap -2 -Y <条件> -T fields -e frame.number`）：
+
+| 条件 | 終了コード | 結果 |
+| --- | --- | --- |
+| `frame.number==4&&http.request.uri.path=="/status"` | 0 | 標準出力は `4` の1行 |
+| `frame.number==4&&http.request.uri.path=="C:/Program Files/Git/status"`（書き換えられた形） | 0 | 標準出力は空。標準エラー出力も空 |
+| `frame.number==4&&http.request.uri.path==/status`（`"` が2つともない） | 4 | `tshark: "/" was unexpected in this context.` |
+| `frame.number==4&&http.request.uri.path==/status"`（前の `"` がない） | 4 | 同じ |
+| `frame.number==4&&http.request.uri.path=="/status`（後ろの `"` がない） | 4 | `tshark: The final quote was missing from a quoted string.` |
+| `frame.number==4&&http.request.uri.path==\"/status\"`（`"` の前に `\` が付いている） | 4 | `tshark: "\" was unexpected in this context.` |
+
+- 書き換えられた条件を、tshark は断らない。合うパケットが 0 個の成功になる。終了コードでは、分からない。
+- `"` が1つでも失われるか、`"` の前に `\` が付いたまま届くと、tshark が断る。M7 の条件と同じである。
+- bash で、設計書の 9.5 の形のファイルを、条件を6行目のものにして作り、`bash run.sh` で試作を動かした。`total` 1、フレーム番号は 4 で、`tshark.args` の中の、`-Y` のすぐ後ろの値は、書いたとおりだった。古い PowerShell のための書き方（`\"`）にすると、F13 になった。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 15章の「計測の計画」は、この節である。確かめたら、この文書に節を足す。
@@ -1095,13 +1144,13 @@ Python 3.13.18 の標準ライブラリのソースコード（`shutil.py` の `
 | Windows での、Lua ディセクタの読み込み（CI のユーザーは、管理者の権限を持つ。読み込まれるか） | CI の最初の実行 | `test_lua_dissector`、`test_broken_lua_is_an_error`。読み込まれなければ、テストが落ちる。そのときは、設計書の 12章の3番と合わせて、仕様書の扱いを利用者に相談する |
 | Windows で、tshark が、利用者の Lua をどこから読むか（`%APPDATA%\Wireshark\plugins` の見込み）。存在しない `WIRESHARK_CONFIG_DIR` で、読み込まれなくなるか | CI の最初の実行 | `test_personal_lua_is_not_loaded`（先に、置いた Lua が効くことを確かめる。場所が違えば、ここで落ちる。その後で、スクリプトの結果が変わらないことを確かめる）。読み込まれてしまうなら、止め方を実測で決めて、設計書の 3.7 と 5.2 に足す |
 | Windows での、時間切れのときに tshark が止まるか | CI の最初の実行 | `test_time_limit`（実物を時間切れにする） |
-| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。Git Bash が、`==` のすぐ後ろの、`/` で始まる値（`"/status?n=01"`）を書き換えないか。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、シェルごとのファイルを動かす。`tshark.args` の条件が、書いたとおりかを見る。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す。Git Bash が値を書き換えていたら、Git Bash の書き方の先頭に `MSYS_NO_PATHCONV=1` を付ける（設計書の 7.1） |
+| Windows のシェルからの動かし方（Windows PowerShell 5.1、PowerShell 7、Git Bash。設計書の 7.1 の表の書き方で、条件の中の `"` が、そのまま届くか。実物の Git Bash が、空白のない条件の中の、`/` で始まる値（`"/status"`）を書き換えるか。M19 のとおりなら、書き換える。結果の文字が化けないか） | CI の最初の実行 | `test_runs_from_the_shell`（その PC にあるシェルの全部で、2つの条件を、シェルごとのファイルで動かす。`tshark.args` の条件が、書いたとおりかを見る。空白が `/` より前にある条件は、書き換えられない見込みなので、空白のない条件でも確かめる。PC にないシェルは、飛ばしたと記録される。CI の記録で、飛ばされたシェルがないことも見る）。通らないシェルがあれば、設計書の 7.1 の表と、SKILL.md と、テストのファイルを直す。Git Bash が値を書き換えていたら、Git Bash の書き方の先頭に `MSYS_NO_PATHCONV=1` を付ける（設計書の 7.1） |
 | CI の Windows のマシンの、PowerShell 7 の版（7.3 以上か） | CI の最初の実行 | CI の記録で、版を見る。ここに記録する。7.3 より古ければ、設計書の 7.1 の表のとおり、`\"` の書き方のファイルを使うように、テストを直す |
 | Windows に、editcap が tshark と同じフォルダに入るか | CI の最初の実行 | `test_detail_returns_layers`（editcap で、コメントを付けたキャプチャを作る） |
 | tshark の新しい版での動き（4.4、4.6。版の表示、`_ws.col.*` の名前、統計の形と出る順、`-V` の形、警告の文、Lua の誤りの文、期間のけた数） | CI の最初の実行（Windows に入る版）。その版を、ここに記録する | 全部のテスト。落ちたテストが、版の違いを示す。統計の出る順は、`test_overview_facts` と `test_overview_warnings` で分かる（順が変わって、表が空になれば、落ちる） |
 | tshark 4.4 と 4.6 のうち、CI に入らなかった版と、5.0 | その版が、CI か利用者の PC に入ったとき | 同じテストを、その版で動かす。5.0 は、まだ出ていなければ、出たときに確かめる |
 | tshark の版による、Lua の違い（ここで確かめたのは Lua 5.2.4。新しい版の tshark は、別の版の Lua を持つ） | CI の最初の実行 | `test_lua_dissector`。`toyp.lua` は、Lua の版で変わる書き方を使っていない。`tshark --version` の出力の Lua の版を、ここに記録する |
-| CI の定義そのもの（`apt-get` と `choco` の手順、`setup-python`、`setup-uv`） | CI の最初の実行 | 2つのジョブが、どちらも通ることを見る。Linux のジョブで、Lua を読ませるテスト3つが飛ばされていないことも、記録で見る |
+| CI の定義そのもの（`apt-get` と `choco` の手順、`setup-python`、`setup-uv`） | CI の最初の実行 | 2つのジョブが、どちらも通ることを見る。Linux のジョブで、Lua を読ませるところ（テスト2つの全部と、テスト1つの一部。設計書の 9.1）が飛ばされていないことも、記録で見る |
 | Windows での、Git の取り出しで、キャプチャのバイトが変わらないか | CI の最初の実行 | `test_captures_match_the_generator` |
 | `uv run --no-project --no-config` が、利用者の Windows の PC で、どの Python を使うか。Python がない PC で、uv が Python を取ってくるか | 0.1.0 を出す前。Windows の PC で、手で | `uv run --no-project --no-config … check` を動かし、成功するかを見る |
 | GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` と `overview` が動くことを見る |

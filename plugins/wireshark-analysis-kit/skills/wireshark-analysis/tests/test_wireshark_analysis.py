@@ -366,34 +366,39 @@ class CommonTest(unittest.TestCase):
 
     def test_runs_from_the_shell(self):
         """REQ-015：シェルから動かしても、条件がそのまま届き、結果の文字が化けない。"""
-        # 条件は、== のすぐ後ろに、/ で始まる値を持つ。Git Bash がこういう値を書き換えるなら、ここで分かる
-        condition = 'http.request.uri == "/status?n=01"'
+        # 条件は2つ。どちらも、合うのは4番のパケットだけである。
+        # 1つ目は、空白と " を持つ（設計書の 7.1 の表の書き方）。
+        # 2つ目は、空白を持たず、" で囲んだ値が / で始まる。Git Bash がこういう値を書き換えるなら、2つ目で分かる。
+        # 1つ目では、分からない。初めの / より前に空白がある引数は、書き換えの対象にならないためである（実測の記録の M19）
+        conditions = ('http.request.uri == "/status?n=01"', 'frame.number==4&&http.request.uri.path=="/status"')
         # ファイルに書く1行（設計書の 9.5）。場所と条件は、'…' で囲む
         form = "'%s' '%s' list '%s' --filter '%s' --columns tcp.stream tcp.len --limit 3\n"
         places = (sys.executable, SCRIPT, NORMAL)
-        # bash のファイルの中身。Git Bash のために、場所の \ を / に直して書く
-        for_bash = form % (tuple(place.replace("\\", "/") for place in places) + (condition,))
         ps_args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]  # PowerShell に渡す引数
-        # 試すシェルを並べる。1つ分は、
-        # (シェルの名前, シェルの場所, シェルに渡す引数, ファイルの名前, ファイルの文字コード, ファイルの中身) である。
+        # 試すものを並べる。1つ分は、
+        # (シェルの名前, シェルの場所, シェルに渡す引数, ファイルの名前, ファイルの文字コード, ファイルの中身, 条件) である。
         # PC にないシェルは、場所が、None か空の文字列になる
-        if os.name == "nt":
-            git = shutil.which("git")  # Git Bash は、git の場所から探す
-            bash = os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe") if git else ""
-            shells = [
-                ("Git Bash", bash if os.path.isfile(bash) else "", [], "run.sh", "utf-8", for_bash),
-                ("PowerShell 7", shutil.which("pwsh"), ps_args, "run_pwsh.ps1", "utf-8-sig",
-                 "& " + form % (places + (condition,))),
-                # Windows PowerShell 5.1 では、条件の中の " を、\" と書く
-                ("Windows PowerShell 5.1", shutil.which("powershell"), ps_args, "run_powershell.ps1", "utf-8-sig",
-                 "& " + form % (places + (condition.replace('"', '\\"'),))),
-            ]
-        else:
-            shells = [("bash", shutil.which("bash"), [], "run.sh", "utf-8", for_bash)]
+        shells = []
+        for condition in conditions:
+            # bash のファイルの中身。Git Bash のために、場所の \ を / に直して書く
+            for_bash = form % (tuple(place.replace("\\", "/") for place in places) + (condition,))
+            if os.name == "nt":
+                git = shutil.which("git")  # Git Bash は、git の場所から探す
+                bash = os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe") if git else ""
+                shells += [
+                    ("Git Bash", bash if os.path.isfile(bash) else "", [], "run.sh", "utf-8", for_bash, condition),
+                    ("PowerShell 7", shutil.which("pwsh"), ps_args, "run_pwsh.ps1", "utf-8-sig",
+                     "& " + form % (places + (condition,)), condition),
+                    # Windows PowerShell 5.1 では、条件の中の " を、\" と書く
+                    ("Windows PowerShell 5.1", shutil.which("powershell"), ps_args, "run_powershell.ps1",
+                     "utf-8-sig", "& " + form % (places + (condition.replace('"', '\\"'),)), condition),
+                ]
+            else:
+                shells += [("bash", shutil.which("bash"), [], "run.sh", "utf-8", for_bash, condition)]
         self.assertTrue(any(program for shell, program, *rest in shells), "シェルが、1つも見つかりません")
         with tempfile.TemporaryDirectory() as tmp:
-            for shell, program, arguments, name, encoding, text in shells:
-                with self.subTest(shell=shell, program=program):
+            for shell, program, arguments, name, encoding, text, condition in shells:
+                with self.subTest(shell=shell, program=program, condition=condition):
                     if not program:
                         # 黙って外すと、どのシェルで確かめたかが、テストの記録から分からない。飛ばしたと記録する
                         self.skipTest("%s が、この PC にありません" % shell)
@@ -725,12 +730,16 @@ class OverviewTest(unittest.TestCase):
         self.assertEqual(code, 0, result)
         self.assertLessEqual(len(line), 4000)
         self.assertEqual(len(result["warnings"]) + result["warnings_omitted"], 100)
+        self.assertTrue(result["truncated"])
+        # 省くのは、収まるところまで。警告1件は、結果の中で 144 文字なので、正しく省けば、3,850 文字より長くなる
+        self.assertGreater(len(line), 3850)
         self.assertIn("kind-aa", result["warnings"][0]["summary"])  # 先頭の警告は残る
         # 引数だけで、4,000 文字を超える。内訳、組、警告を全部省いても収まらないので、失敗（F17）になる。
-        # 概観では、ここでも上限は 4,000 文字である
+        # 概観では、ここでも上限は 4,000 文字である。失敗の文の中の数も、4000 になる（設計書の 3.8）
         code, result, err, line = run("overview", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 150)
         failure("F17", (code, result))
         self.assertLessEqual(len(line), 4000)
+        self.assertIn("4000", result["message"])
 
     def test_overview_ignores_forged_headings(self):
         """REQ-201：警告の文の中に、見出しと同じ行があっても、後ろに出た本物の表だけを読む。"""
@@ -771,10 +780,12 @@ class ListTest(unittest.TestCase):
         self.assertEqual(frame_numbers(CONNECT_FAIL, "--filter", "tcp.flags.reset == 1"), [6])
         self.assertEqual(frame_numbers(RETX, "--filter", "tcp.analysis.retransmission"), [5])
         self.assertEqual(frame_numbers(RETX, "--filter", "tcp.flags.reset == 1"), [7])
-        # セルは、tshark が出したとおりに返す。前後の空白を、取り除かない（偽の tshark が、空白で囲んだ info を返す）
-        patch, calls = fake_tshark(stdout="1\t0.000000000\t10.0.0.2\t10.0.0.1\tTCP\t60\t info \n")
+        # セルは、tshark が出したとおりに返す。前後の空白を、取り除かない。
+        # 偽の tshark が、文字列のセル（送信元、宛先、プロトコル、info、足した列）を、どれも空白で囲んで返す
+        patch, calls = fake_tshark(stdout="1\t0.000000000\t 10.0.0.2 \t 10.0.0.1 \t TCP \t60\t info \t x \n")
         with patch:
-            self.assertEqual(success(run_main("list", NORMAL))["rows"][0][6], " info ")
+            row = success(run_main("list", NORMAL, "--columns", "x.field"))["rows"][0]
+        self.assertEqual(row[2:5] + row[6:], [" 10.0.0.2 ", " 10.0.0.1 ", " TCP ", " info ", " x "])
 
     def test_list_extra_columns(self):
         """REQ-302：列は、フィールドの名前で足せる。決まった列と重なるフィールドは、足さない。"""
@@ -782,10 +793,12 @@ class ListTest(unittest.TestCase):
         self.assertEqual(result["columns"][7:], ["tcp.stream", "tcp.len"])
         # 1〜4番は1つ目の接続、5〜6番は2つ目の接続。どのパケットにも、データはない
         self.assertEqual([row[7:] for row in result["rows"]], [["0", "0"]] * 4 + [["1", "0"]] * 2)
-        # 値のないセルは、空の文字列で返る。行の最後のセルでも、同じである。
-        # 1〜3番は HTTP のパケットではないので、http.response_in の値がない
-        result = success(run("list", NORMAL, "--columns", "http.response_in", "--limit", "3"))
-        self.assertEqual([[row[0], row[7]] for row in result["rows"]], [[1, ""], [2, ""], [3, ""]])
+        # 値のないセルは、空の文字列で返る。行の途中のセルでも、最後のセルでも、同じである。
+        # 1〜3番は HTTP のパケットではないので、http.response_in と http.request.method の値がない
+        result = success(run("list", NORMAL, "--columns", "http.response_in", "tcp.stream", "http.request.method",
+                             "--limit", "3"))
+        self.assertEqual([row[:1] + row[7:] for row in result["rows"]],
+                         [[1, "", "0", ""], [2, "", "0", ""], [3, "", "0", ""]])
         # 決まった列と同じもの、2回目のもの、_ws.col. で始まるものは、足さない。足すと、決まった列の値が空になる
         result = success(run("list", RETX, "--columns", "frame.len", "tcp.len", "tcp.len", "_ws.col.Info"))
         self.assertEqual(result["columns"][7:], ["tcp.len"])
@@ -816,9 +829,9 @@ class ListTest(unittest.TestCase):
         loaded, dissecting = "toyp.lua loaded\n", "dissecting\t1\n"
         # 偽の tshark が、パケットの行（1番と2番）の前と間に、行でないものを混ぜて返す。
         # 2つとも混ぜたとき、片方だけのとき、列の数は合うが1個目が数字でない行のとき、
-        # 1個目は数字だが列の数が違う行のとき（設計書の 4.3）
+        # 1個目は数字だが列の数が違う行のとき、行と行の間に空の行があるとき（設計書の 4.3）
         for before, between in ((loaded, dissecting), (loaded, ""), ("", dissecting), ("", row % "x"),
-                                ("", "3\tprinted\n")):
+                                ("", "3\tprinted\n"), ("", "\n")):
             with self.subTest(before=before, between=between):
                 patch, calls = fake_tshark(stdout=before + row % 1 + between + row % 2)
                 with patch:
@@ -1051,8 +1064,10 @@ class ProprietaryProtocolTest(unittest.TestCase):
         self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"], ["--version"]])
         self.assertEqual(result["tshark"]["args"], ["--version"])
         # F9 にするのは、--lua があり、tshark のメッセージに「tshark: Lua: 」で始まる行があるときだけ（設計書の 3.7）。
-        # 偽の tshark で、片方だけが当てはまる場合を2つ作る。どちらも、成功である
-        for args, message in ((["--lua", TOYP_LUA], "tshark: a note about Lua\n"), ([], "tshark: Lua: note\n")):
+        # 偽の tshark で、当てはまらない場合を3つ作る。どれも、成功である。
+        # 3つ目は、「tshark: Lua: 」が、行の先頭ではなく、途中にある
+        for args, message in ((["--lua", TOYP_LUA], "tshark: a note about Lua\n"), ([], "tshark: Lua: note\n"),
+                              (["--lua", TOYP_LUA], "note: tshark: Lua: x\n")):
             patch, calls = fake_tshark(stderr=message)
             with patch:
                 success(run_main("list", TOYP, *args))
@@ -1065,6 +1080,14 @@ class ProprietaryProtocolTest(unittest.TestCase):
                 with patch:
                     result = failure("F9", run_main(*args, "--lua", TOYP_LUA))
                 self.assertIn("'(' expected", result["tshark_message"])
+        # Lua の行が2行目にあり、前にも後ろにも行が続き、終了コードが 0 でなくても、F9 である。
+        # Lua の行は、どの行にあっても見つける。終了コードより先に見る（設計書の 3.7）。
+        # 偽物の終了コードは、99 にする。終了コードを先に見る誤りがあれば、F14（終了コード 1）になるので、見分けられる
+        patch, calls = fake_tshark(stderr="tshark: note\n" + lua_error + "tshark: last\n", returncode=99)
+        with patch:
+            result = failure("F9", run_main("list", TOYP, "--lua", TOYP_LUA))
+        # tshark_message には、Lua の行だけでなく、tshark が出したものの先頭 500 文字が入る（設計書の 3.3）
+        self.assertIn("tshark: last", result["tshark_message"])
 
 
 class SafetyTest(unittest.TestCase):
@@ -1155,14 +1178,33 @@ class SafetyTest(unittest.TestCase):
         result = success(run("detail", NORMAL, "--frames", "1", "2", "3", "4", "5", "--layers", "tcp"))
         self.assertTrue(result["truncated"])
         self.assertEqual(result["returned"] + len(result["omitted"]), 5)
-        # 全部の層を5個。後ろの2個以上が入らない。omitted は、番号の小さい順に並ぶ
+        # 全部の層を5個。後ろの2個以上が入らない。外すのは、後ろのフレームからである。
+        # だから、返したフレームの番号の後ろに omitted を並べると、頼んだ番号の順になる（omitted も、番号の小さい順）
         result = success(run("detail", NORMAL, "--frames", "4", "5", "7", "8", "10"))
         self.assertEqual(result["returned"] + len(result["omitted"]), 5)
         self.assertGreaterEqual(len(result["omitted"]), 2)
-        self.assertEqual(result["omitted"], sorted(result["omitted"]))
-        # 引数だけで、8,000 文字を超える。一覧でも、詳細でも、失敗（F17）になる
-        failure("F17", run("list", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 400))
+        self.assertEqual([frame["number"] for frame in result["frames"]] + result["omitted"], [4, 5, 7, 8, 10])
+        # 引数だけで、8,000 文字を超える。一覧でも、詳細でも、失敗（F17）になる。
+        # 失敗の文の中の数は、その操作の上限（8000）である（設計書の 3.8）
+        result = failure("F17", run("list", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 400))
+        self.assertIn("8000", result["message"])
         failure("F17", run("detail", NORMAL, "--frames", "4", *["--decode-as", "tcp.port==12345,mqtt"] * 400))
+        # text を切るのは、超えた文字数だけである（設計書の 4.4）。
+        # 偽の tshark が、text が 9,009 文字のフレームを1つ返す。必要より多く切れば、結果は 7,950 文字より短くなる
+        patch, calls = fake_tshark(stdout="Frame 4: " + "x" * 9000 + "\n")
+        with patch:
+            code, result, err, line = run_main("detail", NORMAL, "--frames", "4")
+        self.assertEqual(code, 0, result)
+        self.assertTrue(result["frames"][0]["truncated"])
+        self.assertGreater(len(line), 7950)
+        # 詳細だけの決まり（設計書の 4.4）：フレームが見つかったのに、1つも残らないときは、F17 にする。
+        # 偽の tshark が、text が 10 文字のフレームを1つ返す。まず、結果の長さを測る。
+        # 次に、引数を足して、フレームを外す前の結果を 8,030 文字にする（引数1組は、値のほかに、8文字を足す）。
+        # 超えた文字数（30）が、text より長いので、フレームは、切られずに外れる。外した後は 8,000 文字に収まるが、成功にはしない
+        patch, calls = fake_tshark(stdout="Frame 4: x\n")
+        with patch:
+            size = len(run_main("detail", NORMAL, "--frames", "4")[3])
+            failure("F17", run_main("detail", NORMAL, "--frames", "4", "--decode-as", "x" * (8030 - size - 8)))
         # 偽の tshark が、1行だけで 8,000 文字を超える行を返す。足した列 12 個に、「あ」を 120 文字ずつ。
         # 「あ」は、結果の JSON では \u3042 と書かれ、1文字が6文字になる（12 × 120 × 6 ＝ 8,640 文字）。
         # このとき、行を1つも返さない成功にはしない。失敗（F17）にする
