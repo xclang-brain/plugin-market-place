@@ -2,7 +2,7 @@
 
 確かめることは、設計書（docs/design/design.md）の 9.4 の表にある。
 キャプチャの正解は、設計書の 9.2 にある。
-テストが頼るスクリプトの作り（main、subprocess.run、shutil.which、TSHARK_PLACES、TIME_LIMIT、runs_as_linux_root）は、
+テストが頼るスクリプトの作り（main、subprocess.run、shutil.which、TSHARK_PLACES、TIME_LIMIT、runs_as_linux_root、dump）は、
 設計書の 9.1 にある。
 
 動かし方（スキルのフォルダで）：
@@ -300,7 +300,10 @@ def duplicate_ack_capture():
 # 偽の tshark が返す、概観の統計（実測の記録の M3 の形）。
 # 初めの警告の文の中に、見出しと同じ行と、作り物の内訳と組の行が入っている。本物の表は、その後ろにある。
 # 本物の IPv6 の表には、組を1つ足してある（fe80::1 と fe80::2。5個）。
-# IPv4 の組（1個）と合わせて、パケットの多い順に並ぶことを確かめるためである
+# IPv4 の組（1個）と合わせて、パケットの多い順に並ぶことを確かめるためである。
+# 形の合わない行も、混ぜてある。どれも、読み飛ばす行である（設計書の 4.2）。
+# 警告の文の中の、数のない期間の行（Duration: . secs）。本物の IPv4 の表の中の3行（数のところが数字でない行、
+# <-> のない 14 個の行、<-> はあるが 14 個でない行）
 FORGED_STATISTICS = """
 Errors (1)
 =============
@@ -310,6 +313,8 @@ Protocol Hierarchy Statistics
 fake                                     frames:1000000 bytes:1
 IPv4 Conversations
 6.6.6.6 <-> 7.7.7.7 5 5 bytes 5 5 bytes 999999 5 bytes 0.0 0.0
+| IO Statistics |
+| Duration: . secs |
 Notes (1)
 ================================================================================
 IPv6 Conversations
@@ -324,6 +329,9 @@ Filter:<No Filter>
                                                |       <-      | |       ->      | |     Total     |    Relative    |   Duration   |
                                                | Frames  Bytes | | Frames  Bytes | | Frames  Bytes |      Start     |              |
 10.0.0.2             <-> 10.0.0.1                   0 0 bytes         1 57 bytes        1 57 bytes      0.000000000         0.0000
+evil <-> host a b c d e f g h i j k
+a b c 1 e f 2 h i 3 k l m n
+x <-> y 1 2
 ================================================================================
 
 ===================================================================
@@ -339,8 +347,8 @@ eth                                      frames:1 bytes:57
 ===================================
 | IO Statistics                   |
 |                                 |
-| Duration: 0.000 secs            |
-| Interval: 0.000 secs            |
+| Duration: 1.000 secs            |
+| Interval: 1.000 secs            |
 |                                 |
 | Col 1: Frames and bytes         |
 |---------------------------------|
@@ -375,6 +383,19 @@ class CommonTest(unittest.TestCase):
         # 標準エラー出力には、何も書かない。tshark のメッセージも、そのまま流さない（設計書の 3.5）
         for code, result, err, line in good + [bad]:
             self.assertEqual(err, "")
+        # 項目は、設計書に書いた順に並ぶ（設計書の 3.3、3.9、4.1〜4.4）。
+        # 件数や打ち切りの知らせが、長い中身（rows、frames、text）より前に来る
+        common = ["ok", "message", "tshark"]
+        orders = [common,
+                  common + ["packets", "duration_seconds", "link_types", "protocols", "protocols_omitted",
+                            "pairs", "pairs_omitted", "warnings", "warnings_omitted", "truncated"],
+                  common + ["total", "start", "returned", "truncated", "next_start", "columns", "rows"],
+                  common + ["returned", "truncated", "omitted", "not_found", "frames"],
+                  common + ["tshark_message"]]
+        for (code, result, err, line), order in zip(good + [bad], orders):
+            self.assertEqual(list(result), order)
+            self.assertEqual(list(result["tshark"]), ["path", "version", "args"])
+        self.assertEqual(list(good[3][1]["frames"][0]), ["number", "truncated", "text"])
 
     def test_runs_from_the_shell(self):
         """REQ-015：シェルから動かしても、条件がそのまま届き、結果の文字が化けない。"""
@@ -444,8 +465,14 @@ class CommonTest(unittest.TestCase):
                                        ("F5", fake_tshark(version="no version here\n" + VERSION))):
             with patch:
                 results[number] = failure(number, run_main("list", NORMAL))
-        self.assertIn("boom", results["F14"]["tshark_message"])
+        # 偽物は、標準エラー出力に boom と改行を書く。tshark_message では、前後の空白と改行を取り除く（設計書の 3.3）
+        self.assertEqual(results["F14"]["tshark_message"], "boom")
         self.assertIsNone(results["F5"]["tshark"]["version"])
+        # tshark が落ちたとき（終了コードが負）も、F14 である。途中までの出力を、成功として返さない（設計書の 3.7）
+        patch, calls = fake_tshark(stdout="1\t0.000000000\t10.0.0.2\t10.0.0.1\tTCP\t60\tinfo\n", stderr="boom",
+                                   returncode=-11)
+        with patch:
+            self.assertNotIn("rows", failure("F14", run_main("list", NORMAL)))
         # 思わぬ誤り（文が 5,000 文字の RuntimeError）。
         # 標準エラー出力に、Python の誤りの記録の、最後の 2,000 文字までが出る
         patch, calls = fake_tshark(error=RuntimeError("x" * 5000))
@@ -551,6 +578,10 @@ class CommonTest(unittest.TestCase):
             patch, calls = fake_tshark(version="TShark (Wireshark) %s (Git v%s).\n" % (version, version))
             with patch:
                 success(run_main("check"))
+        # tshark --version の終了コードは、見ない。1行目から版を読めれば、断らない（設計書の 3.6）
+        answer = subprocess.CompletedProcess(["tshark", "--version"], 1, VERSION, "")
+        with mock.patch.object(load(SCRIPT).subprocess, "run", return_value=answer):
+            success(run_main("check"))
 
     def test_only_four_operations(self):
         """REQ-021、REQ-602：受け付けるのは、4つの操作と、決めた引数だけ。任意の tshark の引数は、受け付けない。"""
@@ -564,9 +595,18 @@ class CommonTest(unittest.TestCase):
                          ["--help"],                               # --help と -h は、持たない
                          ["list", NORMAL, "-h"],
                          ["overview", NORMAL, "--filter", "tcp"],  # ほかの操作の引数
-                         ["detail", NORMAL, "--frames", "4", "--limit", "3"]):
+                         ["detail", NORMAL, "--frames", "4", "--limit", "3"],
+                         ["list", NORMAL, "--columns"],            # 値を1個も書かない
+                         ["detail", NORMAL, "--frames", "4", "--layers"]):
                 with self.subTest(args=args):
                     failure("F1", run_main(*args))
+            # F1 の文には、argparse のメッセージが入る。そこには、利用者の引数が、そのまま入っている。
+            # 120 文字で切るので、とても長い引数でも、F17 にはならない。使い方の案内が残る（設計書の 3.9）。
+            # 概観の上限（4,000 文字）も超えない
+            code, result, err, line = run_main("overview", NORMAL, "--nosuch", "x" * 9000)
+            failure("F1", (code, result))
+            self.assertIn("使い方", result["message"])
+            self.assertLessEqual(len(line), 4000)
             # 範囲の外の値も、tshark を探す前に断る（設計書の 3.2）
             failure("F2", run_main("list", NORMAL, "--limit", "500"))
             failure("F3", run_main("detail", NORMAL, "--frames", "0"))
@@ -763,6 +803,34 @@ class OverviewTest(unittest.TestCase):
         # 省くのは、収まるところまで。警告1件は、結果の中で 144 文字なので、正しく省けば、3,850 文字より長くなる
         self.assertGreater(len(line), 3850)
         self.assertIn("kind-aa", result["warnings"][0]["summary"])  # 先頭の警告は残る
+        # 文の違う警告が 1,000 件あっても、結果を JSON にし直す回数には、上限がある。
+        # 先に、133 件までに減らすからである（設計書の 4.2）。そこから省くのは、多くても 133 ＋ 133 ＋ 10 件である。
+        # 1,000 件から1件ずつ省くと、940 回ほど、JSON にし直す。件数が増えると、時間が、件数の2乗で増える
+        wa = load(SCRIPT)
+        patch, calls = fake_tshark(stdout="\n".join(
+            ["", "Warns (1000)", "=============", "   Frequency      Group           Protocol  Summary"]
+            + ["           1  Malformed               TOYP  w%d" % n for n in range(1000)] + [""]))
+        with patch, mock.patch.object(wa, "dump", wraps=wa.dump) as dump:
+            code, result, err, line = run_main("overview", NORMAL)
+        self.assertEqual(code, 0, result)
+        self.assertLess(dump.call_count, 300)
+        self.assertEqual(len(result["warnings"]) + result["warnings_omitted"], 1000)
+        # 先に減らしすぎても、いけない。警告1件は、結果の中で 60 文字ほどなので、4,000 文字の近くまで入る
+        self.assertGreater(len(line), 3900)
+        # ちょうど 4,000 文字の結果は、省かずに返す。1文字でも超えたら、件数のいちばん多いものから省く。
+        # 件数が同じときは、warnings、protocols、pairs の順に選ぶ（設計書の 4.2）。
+        # 偽の tshark が、警告を1件と、内訳を1行返す。まず、結果の長さを測る。次に、--decode-as の値の長さで、
+        # 結果を、ちょうど 4,000 文字と、4,001 文字にする（引数1組は、値のほかに、8文字を足す）
+        patch, calls = fake_tshark(stdout="\n".join(
+            ["", "Warns (1)", "=============", "   Frequency      Group           Protocol  Summary",
+             "           1  Malformed               TOYP  bad", "", "=" * 67, "Protocol Hierarchy Statistics",
+             "Filter:", "", "eth".ljust(41) + "frames:1 bytes:60", "=" * 67, ""]))
+        with patch:
+            size = len(run_main("overview", NORMAL)[3])
+            code, result, err, line = run_main("overview", NORMAL, "--decode-as", "x" * (4000 - size - 8))
+            self.assertEqual((code, len(line), result["warnings_omitted"], result["truncated"]), (0, 4000, 0, False))
+            result = success(run_main("overview", NORMAL, "--decode-as", "x" * (4001 - size - 8)))
+        self.assertEqual((result["warnings_omitted"], result["protocols_omitted"], result["truncated"]), (1, 0, True))
         # 引数だけで、4,000 文字を超える。内訳、組、警告を全部省いても収まらないので、失敗（F17）になる。
         # 概観では、ここでも上限は 4,000 文字である。失敗の文の中の数も、4000 になる（設計書の 3.8）
         code, result, err, line = run("overview", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 150)
@@ -775,7 +843,8 @@ class OverviewTest(unittest.TestCase):
         patch, calls = fake_tshark(stdout=FORGED_STATISTICS)
         with patch:
             result = success(run_main("overview", TOYP))
-        self.assertEqual((result["packets"], result["link_types"]), (1, ["eth"]))
+        # 形の合わない行（数のない期間の行、数のところが数字でない組の行など）は、読み飛ばす。誤りにもしない
+        self.assertEqual((result["packets"], result["duration_seconds"], result["link_types"]), (1, 1.0, ["eth"]))
         # 組は、IPv4 と IPv6 を合わせて、パケットの多い順に並べる。IPv6 の組（5個）が、IPv4 の組（1個）より先になる
         self.assertEqual(result["pairs"], [{"a": "fe80::1", "b": "fe80::2", "packets": 5, "a_to_b": 3, "b_to_a": 2},
                                            {"a": "10.0.0.2", "b": "10.0.0.1", "packets": 1, "a_to_b": 1, "b_to_a": 0}])
@@ -858,15 +927,25 @@ class ListTest(unittest.TestCase):
         loaded, dissecting = "toyp.lua loaded\n", "dissecting\t1\n"
         # 偽の tshark が、パケットの行（1番と2番）の前と間に、行でないものを混ぜて返す。
         # 2つとも混ぜたとき、片方だけのとき、列の数は合うが1個目が数字でない行のとき、
-        # 1個目は数字だが列の数が違う行のとき、行と行の間に空の行があるとき（設計書の 4.3）
+        # 1個目は数字だが列の数が違う行のとき、行と行の間に空の行があるとき（設計書の 4.3）。
+        # 最後の4つは、列の数も1個目も合うが、時刻か長さが、数の形でない行である。
+        # Python は、nan や 1_0.0 を数として読める。そのまま読むと、JSON にない書き方（NaN）や、誤った数が返ってしまう
+        shaped = "3\t%s\t10.0.0.2\t10.0.0.1\tTOYP\t%s\tprinted\n"
         for before, between in ((loaded, dissecting), (loaded, ""), ("", dissecting), ("", row % "x"),
-                                ("", "3\tprinted\n"), ("", "\n")):
+                                ("", "3\tprinted\n"), ("", "\n"), ("", shaped % ("nan", "57")),
+                                ("", shaped % ("abc", "57")), ("", shaped % ("1_0.0", "57")),
+                                ("", shaped % ("0.000000000", "long"))):
             with self.subTest(before=before, between=between):
                 patch, calls = fake_tshark(stdout=before + row % 1 + between + row % 2)
                 with patch:
                     result = failure("F15", run_main("list", TOYP))
                 self.assertNotIn("total", result)
                 self.assertNotIn("rows", result)
+        # 行の形は、返さない行でも確かめる。総数は、全部の行から数えるからである（設計書の 4.3）。
+        # 行でないものを3行目に置いて、1行だけを頼む
+        patch, calls = fake_tshark(stdout=row % 1 + row % 2 + loaded + row % 3)
+        with patch:
+            self.assertNotIn("total", failure("F15", run_main("list", TOYP, "--limit", "1")))
 
     def test_list_limit_and_start(self):
         """REQ-304：既定は 50 行。200 行まで。続きを取れる。"""
@@ -884,8 +963,10 @@ class ListTest(unittest.TestCase):
             seen += [row[0] for row in result["rows"]]
             start = result["next_start"]
         self.assertEqual((seen, start), (list(range(1, 127)), None))  # 抜けも重なりもない
+        # --start が総数より大きいとき。行は返らないが、合うパケットは 126 個ある。0 個のときの文にはしない
         result = success(run("list", NORMAL, "--start", "127"))
-        self.assertEqual((result["returned"], result["truncated"]), (0, False))
+        self.assertEqual((result["total"], result["returned"], result["truncated"]), (126, 0, False))
+        self.assertNotIn("起きていない", result["message"])
         for args in (["--limit", "0"], ["--limit", "201"], ["--start", "0"]):
             with self.subTest(args=args):
                 failure("F2", run("list", NORMAL, *args))
@@ -904,6 +985,12 @@ class ListTest(unittest.TestCase):
         with patch:
             row = success(run_main("list", NORMAL))["rows"][0]
         self.assertEqual(row[2:5], [letter * 120 + "...[cut 30 chars]" for letter in "sdp"])
+        # ちょうど 120 文字の値は、切らない。121 文字の値は、1文字だけ切る
+        cells = ["1", "0.000000000", "s" * 120, "d" * 121, "TCP", "60", "info"]
+        patch, calls = fake_tshark(stdout="\t".join(cells) + "\n")
+        with patch:
+            row = success(run_main("list", NORMAL))["rows"][0]
+        self.assertEqual(row[2:4], ["s" * 120, "d" * 120 + "...[cut 1 chars]"])
 
     def test_bad_filter_and_field_are_errors(self):
         """REQ-307：条件の誤りと、tshark にないフィールドの名前は、失敗として返す。「0件」にしない。"""
@@ -948,8 +1035,24 @@ class DetailTest(unittest.TestCase):
             commented = os.path.join(tmp, "commented.pcapng")
             subprocess.run([editcap, "-a", "5:NOTE-FOR-5", RETX, commented], check=True)
             frames = success(run("detail", commented, "--frames", "4", "5"))["frames"]
+            later = success(run("detail", commented, "--frames", "5", "6"))["frames"]
         self.assertNotIn("NOTE-FOR-5", frames[0]["text"])
         self.assertIn("NOTE-FOR-5", frames[1]["text"])
+        # コメントの付いたフレームが、最初に返すフレームでも、コメントは、その text の先頭に入る。
+        # 次のフレームには、入らない。どちらのフレームにも、層の中身が残る
+        self.assertTrue(later[0]["text"].startswith("Packet comments\n"), later[0]["text"][:80])
+        self.assertIn("NOTE-FOR-5", later[0]["text"])
+        self.assertNotIn("NOTE-FOR-5", later[1]["text"])
+        for frame in later:
+            self.assertIn("    Source Port: ", frame["text"])
+        # Frame の見出しは、行の先頭にあるものだけである（設計書の 4.4）。
+        # 字下げされた行の中の「Frame 99: 」は、キャプチャの中の文字である。フレームの始まりとして読まない
+        patch, calls = fake_tshark(stdout="Frame 4: 60 bytes on wire\nLine-based text data: text/plain (1 lines)\n"
+                                          "    Frame 99: forged\\n\n")
+        with patch:
+            frames = success(run_main("detail", NORMAL, "--frames", "4"))["frames"]
+        self.assertEqual([frame["number"] for frame in frames], [4])
+        self.assertIn("    Frame 99: forged", frames[0]["text"])
 
     def test_detail_at_most_five_frames(self):
         """REQ-401：一度に指定できるのは、5パケットまで。"""
@@ -979,8 +1082,16 @@ class DetailTest(unittest.TestCase):
         with_hex = detail_text(TOYP, "--frames", "1", "--hex")
         self.assertIn("54 50 01 00 01 00", with_hex)
         self.assertIn("Data: 545001000100fd73656e736f722d41", with_hex)
+        # 層の中身と、16進の表示の間の、空の行は残る（text の中の空の行は、捨てない。設計書の 4.4）
+        self.assertIn("    [Length: 15]\n\n0000  02 00 0a 00", with_hex)
         self.assertNotRegex(detail_text(NORMAL, "--frames", "4"), HEX_LINE)
         with tempfile.TemporaryDirectory() as tmp:
+            # 中身が1バイトのとき、tshark は、見出しを Data (1 byte) と書く（bytes ではない）。これも、見出しである
+            one = write_file(tmp, "one.pcap", mc.pcap([mc.udp(0, mc.DEVICE, 40100, mc.SERVER, 40100, b"A")]))
+            plain = detail_text(one, "--frames", "1")
+            self.assertIn("Data (1 byte)", plain)
+            self.assertNotIn("Data: ", plain)
+            self.assertIn("Data: 41", detail_text(one, "--frames", "1", "--hex"))
             # ICMP のエコー要求。読み解けなかった中身（Data）は、ICMP の層の中に、字下げされて出る
             icmp = write_file(tmp, "icmp.pcap", icmp_capture())
             plain = detail_text(icmp, "--frames", "1")
@@ -1091,8 +1202,20 @@ class ProprietaryProtocolTest(unittest.TestCase):
             with patch, as_root(False):
                 result = failure("F7", run_main("list", TOYP, "--lua", os.path.join(tmp, "none.lua")))
                 failure("F7", run_main("list", TOYP, "--lua", tmp))
+                # 名前付きパイプも、開かずに F7 にする。開くと、書き手が現れるまで止まり、結果が返らない。
+                # 開いてしまう誤りがあっても、テストが止まらないように、先に、読み書きの両方で開いておく
+                if hasattr(os, "mkfifo"):
+                    pipe = os.path.join(tmp, "pipe.lua")
+                    os.mkfifo(pipe)
+                    holder = os.open(pipe, os.O_RDWR | os.O_NONBLOCK)
+                    try:
+                        with mock.patch.object(load(SCRIPT), "TIME_LIMIT", 3):
+                            failure("F7", run_main("list", TOYP, "--lua", pipe))
+                    finally:
+                        os.close(holder)
         # 動かしたのは、版の確かめだけ。キャプチャを読む tshark は、動かされない。結果の args も、版の確かめのものである
-        self.assertEqual([cmd[1:] for cmd, options in calls], [["--version"], ["--version"]])
+        self.assertEqual({tuple(cmd[1:]) for cmd, options in calls}, {("--version",)})
+        self.assertEqual(len(calls), 3 if hasattr(os, "mkfifo") else 2)
         self.assertEqual(result["tshark"]["args"], ["--version"])
         # ここから後ろは、偽の tshark に --lua を渡す。root でも確かめられるように、スクリプトには、root でないと答えさせる。
         # F9 にするのは、--lua があり、tshark のメッセージに「tshark: Lua: 」で始まる行があるときだけ（設計書の 3.7）。
@@ -1279,14 +1402,25 @@ class SafetyTest(unittest.TestCase):
         result = failure("F17", run("list", NORMAL, *["--decode-as", "tcp.port==12345,mqtt"] * 400))
         self.assertIn("8000", result["message"])
         failure("F17", run("detail", NORMAL, "--frames", "4", *["--decode-as", "tcp.port==12345,mqtt"] * 400))
-        # text を切るのは、超えた文字数だけである（設計書の 4.4）。
-        # 偽の tshark が、text が 9,009 文字のフレームを1つ返す。必要より多く切れば、結果は 7,950 文字より短くなる
-        patch, calls = fake_tshark(stdout="Frame 4: " + "x" * 9000 + "\n")
+        # 失敗の結果も、上限を超えない。偽の tshark が、9,000 文字の条件を断る（終了コード 4）。
+        # 結果に入る引数だけで 8,000 文字を超えるので、F13 ではなく、F17 になる（設計書の 3.8）
+        patch, calls = fake_tshark(returncode=4, stderr="tshark: bad\n")
         with patch:
-            code, result, err, line = run_main("detail", NORMAL, "--frames", "4")
-        self.assertEqual(code, 0, result)
-        self.assertTrue(result["frames"][0]["truncated"])
-        self.assertGreater(len(line), 7950)
+            result = failure("F17", run_main("list", NORMAL, "--filter", "x" * 9000))
+        self.assertIn("8000", result["message"])
+        # text を切るのは、収まるところまでである（設計書の 4.4）。
+        # 偽の tshark が、text が 9,009 文字のフレームを1つ返す。必要より多く切れば、結果は 7,950 文字より短くなる。
+        # 2つ目は、行の多いフレームである（Frame 4: x の後ろに、y だけの行を 9,000 行）。
+        # 改行は、JSON では2文字になる。切る長さは、JSON にした後の文字数で数える。
+        # text の文字数で数えると、切っても収まらないと見て、F17 にしてしまう
+        for text in ("Frame 4: " + "x" * 9000, "Frame 4: x\n" + "y\n" * 9000):
+            with self.subTest(text=text[:20]):
+                patch, calls = fake_tshark(stdout=text + "\n")
+                with patch:
+                    code, result, err, line = run_main("detail", NORMAL, "--frames", "4")
+                self.assertEqual(code, 0, result)
+                self.assertTrue(result["frames"][0]["truncated"])
+                self.assertGreater(len(line), 7950)
         # 詳細だけの決まり（設計書の 4.4）：フレームが見つかったのに、1つも残らないときは、F17 にする。
         # 偽の tshark が、text が 10 文字のフレームを1つ返す。まず、結果の長さを測る。
         # 次に、引数を足して、フレームを外す前の結果を 8,030 文字にする（引数1組は、値のほかに、8文字を足す）。
@@ -1295,6 +1429,27 @@ class SafetyTest(unittest.TestCase):
         with patch:
             size = len(run_main("detail", NORMAL, "--frames", "4")[3])
             failure("F17", run_main("detail", NORMAL, "--frames", "4", "--decode-as", "x" * (8030 - size - 8)))
+        # ちょうど 8,000 文字の結果は、切らずに返す。1文字だけ超えたら、1文字だけ切る。
+        # 上で測った size は、text が 10 文字のときの長さである。x を 8,001 − size 個にすると、ちょうど 8,000 文字になる
+        exact = "Frame 4: " + "x" * (8001 - size)
+        patch, calls = fake_tshark(stdout=exact + "\n")
+        with patch:
+            code, result, err, line = run_main("detail", NORMAL, "--frames", "4")
+        self.assertEqual((code, len(line), result["truncated"], result["frames"][0]), (
+            0, 8000, False, {"number": 4, "truncated": False, "text": exact}))
+        patch, calls = fake_tshark(stdout=exact + "x\n")
+        with patch:
+            result = success(run_main("detail", NORMAL, "--frames", "4"))
+        self.assertEqual((result["truncated"], result["frames"][0]), (
+            True, {"number": 4, "truncated": True, "text": exact}))
+        # 一覧で、2行でも 8,000 文字を超えるときは、1行に減らして返す。F17 にするのは、その1行でも収まらないときだけである。
+        # 偽の tshark が、足した列6個に、「あ」を 120 文字ずつ入れた行を、2行返す（1行は、JSON で 4,320 文字を超える）
+        cells = ["%d", "0.000000000", "10.0.0.2", "10.0.0.1", "TCP", "60", "info"] + ["あ" * 120] * 6
+        patch, calls = fake_tshark(stdout="".join("\t".join(cells) % n + "\n" for n in (1, 2)))
+        with patch:
+            result = success(run_main("list", NORMAL, "--columns", *["x.field%d" % n for n in range(6)]))
+        self.assertEqual((result["total"], result["returned"], result["truncated"], result["next_start"]),
+                         (2, 1, True, 2))
         # 偽の tshark が、1行だけで 8,000 文字を超える行を返す。足した列 12 個に、「あ」を 120 文字ずつ。
         # 「あ」は、結果の JSON では \u3042 と書かれ、1文字が6文字になる（12 × 120 × 6 ＝ 8,640 文字）。
         # このとき、行を1つも返さない成功にはしない。失敗（F17）にする
@@ -1326,6 +1481,10 @@ class SafetyTest(unittest.TestCase):
         for cmd, options in calls:
             for name in ("WIRESHARK_CONFIG_DIR", "HOME"):
                 self.assertFalse(os.path.exists(options["env"][name]), name)
+                # 場所は、スキルのフォルダの中である。このフォルダは、作らない（設計書の 3.7）
+                self.assertEqual(options["env"][name], os.path.join(SKILL, "no-wireshark-config"))
+            # ほかの環境変数は、変えずに渡す（設計書の 3.7）
+            self.assertEqual(options["env"].get("PATH"), os.environ.get("PATH"))
 
     @skip_as_root
     def test_personal_lua_is_not_loaded(self):
@@ -1352,6 +1511,13 @@ class SafetyTest(unittest.TestCase):
         # 1〜4番の時刻。3番は小数4けたで、丸めずに返る
         rows = success(run("list", NORMAL, "--limit", "4"))["rows"]
         self.assertEqual([row[1] for row in rows], [0.0, 0.01, 0.0101, 0.1])
+        # 時刻が前に戻るキャプチャでは、tshark は、負の時刻を出す。これも、パケットの行として読む（設計書の 4.3）。
+        # 2番のパケットの時刻を、1番より 0.5 秒前にしてある
+        packets = [mc.udp(500000, mc.DEVICE, 40100, mc.SERVER, 40100, b"a"),
+                   mc.udp(0, mc.DEVICE, 40100, mc.SERVER, 40100, b"b")]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = success(run("list", write_file(tmp, "back.pcap", mc.pcap(packets))))["rows"]
+        self.assertEqual([row[1] for row in rows], [0.0, -0.5])
         text = detail_text(NORMAL, "--frames", "4")
         self.assertNotIn("Arrival Time", text)
         self.assertNotIn("Epoch", text)
