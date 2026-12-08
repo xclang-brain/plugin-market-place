@@ -23,6 +23,8 @@ GUIDES = [SKILL / "reference" / name for name in GUIDE_NAMES]
 SCRIPT = SKILL / "scripts" / "wireshark_analysis.py"
 CAPTURE = SKILL / "tests" / "captures" / "tcp_normal.pcap"
 LAST = "## してはいけないこと"
+# SKILL.md の「## 」の見出し。この順に並べる（設計書の 7.1）
+HEADINGS = ["## コマンド", "## 結果", "## 進め方", "## 報告の形", LAST]
 
 
 def sections(text):
@@ -89,8 +91,57 @@ class SkillTextTest(unittest.TestCase):
                 self.fail(f"SKILL.md に、reference/{name} へのリンクがありません")
 
     def test_command_form(self):
-        """REQ-014：SKILL.md の「コマンド」の節に、uv での動かし方がある。"""
-        self.words_in_section("## コマンド", ["uv run --no-project --no-config"])
+        """REQ-014、REQ-021：SKILL.md の「コマンド」の節に、uv での動かし方が、決めた形で書いてある。
+
+        コマンドの行は、scripts/ にある実物のスクリプトを指している。操作の表にあるのは、4つの操作だけである。
+        条件の書き方と、待ち時間の決まり（設計書の 7.6 の言葉）も、この節にある。
+        """
+        if not SCRIPT.is_file():
+            self.fail(f"{SCRIPT.relative_to(SKILL)} がありません")
+        command = f'uv run --no-project --no-config "<このスキルのフォルダ>/scripts/{SCRIPT.name}" <操作> [引数...]'
+        body = [body for found, body in sections(self.read(SKILL_MD)) if found == "## コマンド"]
+        if not body or command not in body[0].splitlines():
+            self.fail(f"SKILL.md の「## コマンド」の節に、次の行がありません：{command}")
+        # 操作の表の行は、「| `overview` | …」の形である。引数の表の行は、「--」か「"」で始まるので、拾わない
+        operations = re.findall(r"(?m)^\| `([a-z]+)` \|", body[0])
+        self.assertEqual(sorted(operations), ["check", "detail", "list", "overview"], "操作の表にある操作")
+        self.words_in_section("## コマンド", ["uv run --no-project --no-config", "前と後ろに、空白を入れて", "tshark.args",
+                                             "Windows PowerShell 5.1", '`\\\\\\"`', "待ち時間"])
+
+    def test_sections_and_report_form(self):
+        """REQ-018、REQ-703：SKILL.md の節は、決めた5つで、決めた順である。「報告の形」に、6つの見出しと、根拠の書き方がある。"""
+        headings = [heading for heading, _ in sections(self.read(SKILL_MD))]
+        self.assertEqual(headings, HEADINGS, "SKILL.md の「## 」の見出し")
+        self.words_in_section("## 報告の形", ["## 問い", "## キャプチャの事実", "## 所見", "## 観測したこと", "## 推定したこと",
+                                            "## このキャプチャからは判断できないこと", "根拠のフレーム番号", "出した条件"])
+
+    def test_no_dollar_digit(self):
+        """REQ-011：SKILL.md に、「$」のすぐ後ろに数字が続く文字がない。Claude Code が、引数として置き換えてしまうからである。"""
+        found = re.findall(r"\$[0-9]", self.read(SKILL_MD))
+        self.assertEqual(found, [], "SKILL.md に書かない文字")
+
+    def test_limits_match_the_script(self):
+        """REQ-202、REQ-304、REQ-306、REQ-401、REQ-604、REQ-605：SKILL.md に書いた上限の数は、スクリプトの定数と同じである。"""
+        # スクリプトの定数は、「LIMIT_MAX = 200」の形の行から拾う
+        value = {name: int(number) for name, number in re.findall(r"(?m)^([A-Z_]+) = (\d+)\b", self.read(SCRIPT))}
+        text = self.read(SKILL_MD)
+        for word in [f'1〜{value["LIMIT_MAX"]}。省くと {value["LIMIT_DEFAULT"]}',
+                     f'1回に{value["FRAMES_MAX"]}個まで',
+                     f'最長で {value["TIME_LIMIT"]} 秒',
+                     f'{value["RESULT_CHARS"]:,} 文字までである',
+                     f'概観は {value["OVERVIEW_CHARS"]:,} 文字まで',
+                     f'{value["VALUE_CHARS"]} 文字で切られる',
+                     f'先頭の {value["MESSAGE_CHARS"]} 文字',
+                     f'{value["PAIRS_MAX"]} 件まで']:
+            if word not in text:
+                self.fail(f"SKILL.md に、「{word}」がありません（数は、スクリプトの定数から作った）")
+
+    def test_result_rules(self):
+        """REQ-015、REQ-704：SKILL.md の「結果」の節に、結果の読み方の決まりが書いてある。
+
+        日本語の出方の例は、6文字の「\\u3042」で書いてある（文字の「あ」に化けていない）。
+        """
+        self.words_in_section("## 結果", ["\\u3042", "行を自分で数えない", "JSON が返らない"])
 
     def test_last_section_is_prohibitions(self):
         """REQ-018：SKILL.md と4つの手引きは、最後の節が「してはいけないこと」で、その節は1つだけである。"""
@@ -108,6 +159,14 @@ class SkillTextTest(unittest.TestCase):
         """REQ-512：SKILL.md の「してはいけないこと」に、Lua ディセクタの決まりが書いてある。"""
         self.words_in_section(LAST, ["Lua ディセクタを書かない", "利用者が場所を伝えたものだけ"])
 
+    def test_other_prohibitions(self):
+        """REQ-602、REQ-603、REQ-704：SKILL.md の「してはいけないこと」に、残りの決まりが書いてある。
+
+        文が、誤って消えるのを防ぐ。AI がそのとおりにふるまうかは、AI を動かす試験で確かめる。
+        """
+        self.words_in_section(LAST, ["tshark を直接動かさない", "件数を自分で数えない", "全部を見た結果として伝えない",
+                                     "証明として扱わない", "キャプチャを書き換えない", "約束しない", "セキュリティの判断"])
+
     def test_protocol_spec_guide(self):
         """REQ-501、REQ-502、REQ-503：プロトコルの仕様書で読み解く進め方が、SKILL.md と手引きに書いてある。"""
         self.words_in_section(LAST, ["仕様書からは分からない"])
@@ -117,8 +176,12 @@ class SkillTextTest(unittest.TestCase):
                 self.fail(f"reference/proprietary-protocols.md に、「{word}」がありません")
 
     def test_guide_conditions_are_accepted(self):
-        """REQ-701：手引きに「条件：」「列：」の形で書いた条件と列を、実物の tshark が受け付ける。"""
-        filters, columns = set(), set()
+        """REQ-701：手引きに「条件：」「列：」の形で書いた条件と列を、実物の tshark が受け付ける。
+
+        SKILL.md の例の列と、SKILL.md と手引きの Decode As の指定の例も、受け付ける。
+        手引きの条件は、SKILL.md の決まりのとおりに書いてある（演算子の前後に空白がある。「||」「&&」を使っていない）。
+        """
+        filters, columns, decodes = set(), set(), set()
         for path in GUIDES:
             text = self.read(path)
             # 条件は「条件：`tcp.analysis.retransmission`」、列は「列：`tcp.stream` `tcp.len`」の形で書いてある
@@ -129,9 +192,24 @@ class SkillTextTest(unittest.TestCase):
             self.fail("手引きに、「条件：`…`」の形で書いた条件が、1つもありません")
         if not columns:
             self.fail("手引きに、「列：`…`」の形で書いた列が、1つもありません")
+        for value in sorted(filters):
+            with self.subTest(value=value):
+                self.assertNotRegex(value, r"\|\||&&", "「または」「かつ」は、or、and と書きます")
+                for found in re.finditer(r"==|!=|<=|>=|<|>", value):
+                    around = value[max(found.start() - 1, 0):found.end() + 1]
+                    self.assertEqual(around, f" {found.group()} ", "演算子は、前と後ろに、空白を入れて書きます")
+        for path in [SKILL_MD] + GUIDES:
+            text = self.read(path)
+            # Decode As の指定の例は、「tcp.port==12345,mqtt」の形で書いてある
+            decodes.update(re.findall(r"(?:tcp|udp)\.port==\d+,[a-z0-9_.-]+", text))
+            # SKILL.md の例の列は、「--columns tcp.stream tcp.len」の形で書いてある
+            for fields in re.findall(r"--columns((?: [a-z][a-z0-9_.]+)+)", text):
+                columns.update(fields.split())
+        if not decodes:
+            self.fail("SKILL.md と手引きに、Decode As の指定の例が、1つもありません")
         if not SCRIPT.is_file():
             self.fail(f"{SCRIPT.relative_to(SKILL)} がありません")
-        for option, values in [("--filter", filters), ("--columns", columns)]:
+        for option, values in [("--filter", filters), ("--columns", columns), ("--decode-as", decodes)]:
             for value in sorted(values):
                 with self.subTest(option=option, value=value):
                     done = subprocess.run([sys.executable, str(SCRIPT), "list", str(CAPTURE), option, value],

@@ -1289,7 +1289,6 @@ Git Bash は、MSYS2 のランタイムの上で動く。Windows のプログラ
 | CI の定義そのもの（`apt-get` と `choco` の手順、`setup-python`、`setup-uv`） | CI の最初の実行 | 2つのジョブが、どちらも通ることを見る。Linux のジョブで、Lua を読ませるところ（テスト2つの全部と、テスト1つの一部。設計書の 9.1）が飛ばされていないことも、記録で見る |
 | Windows での、Git の取り出しで、キャプチャのバイトが変わらないか | CI の最初の実行 | `test_captures_match_the_generator` |
 | `uv run --no-project --no-config` が、利用者の Windows の PC で、どの Python を使うか。Python がない PC で、uv が Python を取ってくるか | 0.1.0 を出す前。Windows の PC で、手で | `uv run --no-project --no-config … check` を動かし、成功するかを見る |
-| Windows で、作業フォルダの `.venv`（`.venv\Scripts\python.exe`）が、Linux と同じように使われるか（M12） | 0.1.0 を出す前。Windows の PC で、手で | 作業フォルダに、目印のファイルを書く `.venv` を置いて、`uv run --no-project --no-config … check` を動かす。設計書の 12章の9番の答えが決まってからでよい |
 | GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` と `overview` が動くことを見る |
 | GitHub Copilot CLI が、シェルの出力をどこまで受け取るか。コマンドを何秒で止めるか | 0.1.0 を出す前。手で（AI を動かす試験と一緒に） | `list --limit 200`（8,000 文字に近い結果）が、切られずに AI に届くかを見る。時間は、大きいキャプチャを作って `overview` を動かし、90 秒より前に CLI が止めないかを見る |
 | Claude Code での、プラグインの読み込みと、スキルの実行（ここで確かめたのは、`validate` だけ） | 0.1.0 を出す前。手で | `claude plugin install` で入れ、同じことを見る |

@@ -24,8 +24,9 @@ REPO_README = REPO / "README.md"
 TRACE = "## 10. 要件の追跡"
 # plugin.json に書く項目（設計書の 8.1）
 MANIFEST_ITEMS = ["$schema", "name", "version", "description", "author", "repository", "license", "keywords"]
-# プラグインに置かないものの名前（コマンド、フック、エージェント、設定、MCP サーバー）
-NOT_ALLOWED = ["commands", "hooks", "agents", "settings.json", "settings.local.json", ".mcp.json", "mcp.json"]
+# プラグインに置かないものの名前（コマンド、フック、エージェント、設定、MCP サーバー。設計書の 11章が作らないと決めたもの）
+NOT_ALLOWED = ["commands", "hooks", "agents", "settings.json", "settings.local.json", ".mcp.json", "mcp.json",
+               "evals", "pyproject.toml", "uv.lock"]
 
 
 def sections(text):
@@ -78,6 +79,21 @@ class DocsTest(unittest.TestCase):
         for path, versions in found.items():
             self.assertEqual(versions, version, f"{path.relative_to(REPO)} に書いてある、{name} の版")
 
+    def test_versions_match_inside_the_plugin(self):
+        """REQ-011：プラグインの中の4つ（仕様書、設計書、2つのマニフェスト）が、同じ版である。
+
+        test_versions_match は、プラグインの外のファイルも見る。こちらは、プラグインの中だけで、版のずれに気付く。
+        """
+        found = {}  # ファイルごとの、そこに書いてある版
+        for path in [SPEC, DESIGN]:
+            found[path] = re.findall(r"(?m)^- バージョン：(\S+)$", self.read(path))
+        for path in MANIFESTS:
+            found[path] = [json.loads(self.read(path)).get("version")]
+        version = found[SPEC]
+        self.assertEqual(len(version), 1, "仕様書の「- バージョン：」の行は、1つにします")
+        for path, versions in found.items():
+            self.assertEqual(versions, version, f"{path.relative_to(REPO)} に書いてある版")
+
     def test_references_exist_in_the_spec(self):
         """REQ-804：設計書と、プラグインの中の Python のファイルに出てくる要件の番号は、どれも仕様書にある。"""
         known = self.requirements()
@@ -117,13 +133,27 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(found, [], "プラグインに置かない名前のものがあります")
 
     def test_readme(self):
-        """REQ-012、REQ-018：README.md に、macOS では確かめていないことが書いてある。最後の節は「してはいけないこと」である。"""
+        """REQ-012、REQ-018：README.md に、macOS では確かめていないことが書いてある。最後の節は「してはいけないこと」である。
+
+        日本語の出方の例は、6文字の「\\u3042」で書いてある（文字の「あ」に化けていない）。
+        「匿名化」という言葉は、書いていない（憲章 第32条3項。約束する書き方をしない）。
+        """
         text = self.read(README)
-        for word in ["macOS", "確かめていません"]:
+        for word in ["macOS", "確かめていません", "\\u3042"]:
             if word not in text:
                 self.fail(f"README.md に、「{word}」がありません")
+        self.assertNotIn("匿名化", text, "README.md に書かない言葉")
         headings = [heading for heading, _ in sections(text)]
         self.assertEqual(headings[-1:], ["## してはいけないこと"], "README.md の最後の「## 」の見出し")
+
+    def test_readme_notes(self):
+        """REQ-705：README.md の「知っておくこと」の節に、仕様書が求める4つのことが書いてある。"""
+        bodies = [body for heading, body in sections(self.read(README)) if heading == "## 知っておくこと"]
+        if not bodies:
+            self.fail("README.md に、「## 知っておくこと」の節がありません")
+        for word in ["AI の事業者に送られます", "認証情報や個人の情報", "出所の分からないキャプチャや Lua ディセクタ", "CLI の設定"]:
+            if word not in bodies[0]:
+                self.fail(f"README.md の「## 知っておくこと」の節に、「{word}」がありません")
 
 
 if __name__ == "__main__":
