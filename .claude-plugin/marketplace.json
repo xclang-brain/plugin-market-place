@@ -13,6 +13,12 @@
       "description": "組み込み機器の C/C++ の不具合を、AI が実機で試しながら直すプラグイン。スキル、作業エージェント、統括・検証エージェント、Web管理画面の4つの段階で使える",
       "version": "0.1.0",
       "source": "./plugins/embedded-debug-kit"
+    },
+    {
+      "name": "wireshark-analysis-kit",
+      "description": "Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べるプラグイン。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える",
+      "version": "0.1.0",
+      "source": "./plugins/wireshark-analysis-kit"
     }
   ]
 }
