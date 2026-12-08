@@ -82,8 +82,9 @@ class SkillTextTest(unittest.TestCase):
     def test_one_script_and_four_guides(self):
         """REQ-021、REQ-701：スクリプトは1つ。手引きは、決めた4つだけ。SKILL.md が、4つとも指している。
 
-        「進め方」の節に、手引きを必ず1つは読むことが書いてある。
-        first-look.md が受け持つ依頼の例（first-look.md に書いてあるもの）が、SKILL.md の表の、first-look.md の行にもある。
+        「進め方」の節に、手引きを必ず1つは読むことと、合わない手引きは読まないことが書いてある。
+        手引きがほかの手引きの節を指しているときは、その節を読むことも、書いてある。
+        first-look.md が受け持つ依頼の例（first-look.md に書いてあるもの）が、SKILL.md の「進め方」の表の、first-look.md の行にもある。
         AI は、手引きを開く前に、SKILL.md の表で手引きを選ぶからである（実測の記録の M21）。
         """
         scripts = sorted(p.name for p in (SKILL / "scripts").rglob("*.py"))
@@ -94,14 +95,17 @@ class SkillTextTest(unittest.TestCase):
         for name in GUIDE_NAMES:
             if f"](reference/{name})" not in text:
                 self.fail(f"SKILL.md に、reference/{name} へのリンクがありません")
-        self.words_in_section("## 進め方", ["必ず1つは読む", "合わない手引きは、読まない"])
-        examples = ["問題がないか見てほしい", "通信の内容を知りたい"]
+        self.words_in_section("## 進め方", ["必ず1つは読む", "合わない手引きは、読まない", "その節を読む"])
         guide = self.read(SKILL / "reference" / "first-look.md")
-        rows = [line for line in text.splitlines() if line.lstrip().startswith("|") and "](reference/first-look.md)" in line]
+        # first-look.md の「どれにも当てはまらないとき（「…」「…」など）」の中の例を、全部拾う
+        found = re.search(r"どれにも当てはまらないとき（(.+?)など）", guide)
+        examples = re.findall(r"「([^」]+)」", found.group(1)) if found else []
+        self.assertGreaterEqual(len(examples), 2, "reference/first-look.md の、依頼の例")
+        # 表の行は、「進め方」の節の中だけで探す
+        body = [body for heading, body in sections(text) if heading == "## 進め方"][0]
+        rows = [line for line in body.splitlines() if line.lstrip().startswith("|") and "](reference/first-look.md)" in line]
         self.assertEqual(len(rows), 1, "SKILL.md の「進め方」の表の、first-look.md の行")
         for example in examples:
-            if example not in guide:
-                self.fail(f"reference/first-look.md に、依頼の例「{example}」がありません")
             if example not in rows[0]:
                 self.fail(f"SKILL.md の表の、first-look.md の行に、依頼の例「{example}」がありません")
 
@@ -111,6 +115,7 @@ class SkillTextTest(unittest.TestCase):
         コマンドの行は、scripts/ にある実物のスクリプトを指している。操作の表にあるのは、4つの操作だけである。
         条件の書き方と、待ち時間の決まり（設計書の 7.6 の言葉）も、この節にある。
         コマンドに、ほかのコマンドやパイプを足さない決まりも、この節にある（実測の記録の M21）。
+        探す言葉は、決まりの文そのものにする。`2>/dev/null` という字だけを探すと、決まりを消しても、気付けない。
         """
         if not SCRIPT.is_file():
             self.fail(f"{SCRIPT.relative_to(SKILL)} がありません")
@@ -123,15 +128,20 @@ class SkillTextTest(unittest.TestCase):
         self.assertEqual(sorted(operations), ["check", "detail", "list", "overview"], "操作の表にある操作")
         self.words_in_section("## コマンド", ["uv run --no-project --no-config", "前と後ろに、空白を入れて", "tshark.args",
                                              "Windows PowerShell 5.1", '`\\\\\\"`', "待ち時間",
-                                             "1回に1つだけ", "2>/dev/null", "そのまま読む"])
+                                             "1回に1つだけ", "`2>/dev/null` を付けない", "シェルが出す文も、消える",
+                                             "そのまま読む", "コマンドの形は変えない"])
 
     def test_sections_and_report_form(self):
-        """REQ-018、REQ-703：SKILL.md の節は、決めた5つで、決めた順である。「報告の形」に、6つの見出しと、根拠の書き方がある。"""
+        """REQ-018、REQ-703：SKILL.md の節は、決めた5つで、決めた順である。「報告の形」に、6つの見出しと、根拠の書き方がある。
+
+        見出しを変えない決まりと、所見ごとに3行を書く決まりも、この節にある（実測の記録の M21、M22）。
+        """
         headings = [heading for heading, _ in sections(self.read(SKILL_MD))]
         self.assertEqual(headings, HEADINGS, "SKILL.md の「## 」の見出し")
         self.words_in_section("## 報告の形", ["## 問い", "## キャプチャの事実", "## 所見", "## 観測したこと", "## 推定したこと",
                                             "## このキャプチャからは判断できないこと", "根拠のフレーム番号", "出した条件",
-                                            "この名前と順のまま"])
+                                            "この名前と順のまま", "6つとも使う", "足さない。入れ替えない",
+                                            "見出しの代わりになる行", "どの所見でも、省かない"])
 
     def test_no_dollar_digit(self):
         """REQ-011：SKILL.md に、「$」のすぐ後ろに数字が続く文字がない。Claude Code が、引数として置き換えてしまうからである。"""
@@ -158,8 +168,10 @@ class SkillTextTest(unittest.TestCase):
         """REQ-015、REQ-704：SKILL.md の「結果」の節に、結果の読み方の決まりが書いてある。
 
         日本語の出方の例は、6文字の「\\u3042」で書いてある（文字の「あ」に化けていない）。
+        種類の違う警告の数を足さないことと、値の中の \\ の数からもとのバイトを決めないことも、書いてある（実測の記録の M22、M23）。
         """
-        self.words_in_section("## 結果", ["\\u3042", "行を自分で数えない", "JSON が返らない"])
+        self.words_in_section("## 結果", ["\\u3042", "行を自分で数えない", "JSON が返らない", "足して書かない",
+                                        "`\\` の数から、もとのバイトを決めない"])
 
     def test_last_section_is_prohibitions(self):
         """REQ-018：SKILL.md と4つの手引きは、最後の節が「してはいけないこと」で、その節は1つだけである。"""
@@ -178,12 +190,15 @@ class SkillTextTest(unittest.TestCase):
         self.words_in_section(LAST, ["Lua ディセクタを書かない", "利用者が場所を伝えたものだけ"])
 
     def test_other_prohibitions(self):
-        """REQ-602、REQ-603、REQ-704：SKILL.md の「してはいけないこと」に、残りの決まりが書いてある。
+        """REQ-018、REQ-602、REQ-603、REQ-704：SKILL.md の「してはいけないこと」に、残りの決まりが書いてある。
+
+        ほかの節に書いた「しない」の決まり（コマンドに足さない、合わない手引きを読まない、見出しを足さない）も、ここにまとめてある。
 
         文が、誤って消えるのを防ぐ。AI がそのとおりにふるまうかは、AI を動かす試験で確かめる。
         """
         self.words_in_section(LAST, ["tshark を直接動かさない", "件数を自分で数えない", "全部を見た結果として伝えない",
-                                     "証明として扱わない", "キャプチャを書き換えない", "約束しない", "セキュリティの判断"])
+                                     "証明として扱わない", "キャプチャを書き換えない", "約束しない", "セキュリティの判断",
+                                     "`2>/dev/null` を足さない", "依頼に合わない手引きを読まない", "見出しを、足さない"])
 
     def test_protocol_spec_guide(self):
         """REQ-501、REQ-502、REQ-503：プロトコルの仕様書で読み解く進め方が、SKILL.md と手引きに書いてある。"""

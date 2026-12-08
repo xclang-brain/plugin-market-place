@@ -1063,7 +1063,7 @@ class ListTest(unittest.TestCase):
         self.assertEqual(row[2:4], ["s" * 120, "d" * 120 + "...[cut 1 chars]"])
 
     def test_control_characters_in_values(self):
-        """REQ-015：値の中の改行、復帰、タブで、行やセルが分かれない。tshark が、\\ を付けた文字に書き換える。"""
+        """REQ-301：値の中の改行、復帰、タブで、行やセルが分かれない。tshark が、\\ を付けた文字に書き換える。"""
         # syslog のメッセージに、改行、復帰、タブ、\ を入れる。メッセージは、足した列（syslog.msg）と、info の列に出る
         with tempfile.TemporaryDirectory() as tmp:
             packet = mc.udp(0, mc.DEVICE, 49200, mc.SERVER, 514, b"<134>a\nb\rc\td\\e")
@@ -1073,6 +1073,7 @@ class ListTest(unittest.TestCase):
         # 改行、復帰、タブは、\n、\r、\t の2文字になる。値の中の \ は、tshark 4.2 では、1文字のままである。
         # tshark 4.4 からは、-T fields が、値の中の \ を \\ の2文字にする（実測の記録の M4、M20）。
         # info の列は、tshark が、列を作るときに、先に \n などに書き換えている。その \ も、4.4 からは2文字になる
+        # （4.2.2 と 4.6.10 で確かめた。実測の記録の M23）
         old = tuple(int(number) for number in result["tshark"]["version"].split(".")[:2]) < (4, 4)
         self.assertEqual(message, "a\\nb\\rc\\td\\e" if old else "a\\nb\\rc\\td\\\\e")
         self.assertEqual(info, "LOCAL0.INFO: " + ("a\\nb\\rc\\td\\e" if old else "a\\\\nb\\\\rc\\\\td\\\\e"))
