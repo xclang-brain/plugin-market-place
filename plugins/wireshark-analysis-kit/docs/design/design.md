@@ -12,7 +12,7 @@ tshark などを動かして確かめた結果は、[実測の記録](measuremen
 
 方針は1つである。仕様書の5章〜12章を満たす、いちばん小さい形にする（REQ-001、憲章 第10条）。迷ったときは、単純なほうを選んだ。
 
-この文書には、あとで実物のファイルになるものの写しが入っている（CI の定義）。実物のファイルを作ったら、同じ変更の中で、写しを、そのファイルへのリンクに置き換える。同じことを、2か所に書いたままにしない（憲章 第10条2項）。マニフェスト（8.1）、テスト用のプロトコルの仕様書と Lua ディセクタ（9.3）、AI を動かす試験（9.7）は、実物ができたので、リンクに置き換えた。SKILL.md と README.md にそのまま書く文（7.1、7.4、7.5）も、実物ができたので、リンクに置き換えた。7章に残したのは、決めたことと、その理由である。
+この文書には、実物のファイルの写しを置かない。実物のファイルを作ったら、同じ変更の中で、写しを、そのファイルへのリンクに置き換える。同じことを、2か所に書いたままにしない（憲章 第10条2項）。マニフェスト（8.1）、マーケットプレイスへの登録（8.2）、テスト用のプロトコルの仕様書と Lua ディセクタ（9.3）、CI の定義（9.6）、AI を動かす試験（9.7）は、実物ができたので、リンクに置き換えた。SKILL.md と README.md にそのまま書く文（7.1、7.4、7.5）も、実物ができたので、リンクに置き換えた。7章に残したのは、決めたことと、その理由である。
 
 キャプチャの正解（9.2）とテストの一覧（9.4）は、写しではない。テストが従う決まりそのものなので、この文書に置く。テストのファイルは、この2つを指している。
 
@@ -1083,28 +1083,12 @@ README.md には、`匿名化` という言葉を書かない。テストは、�
 
 ### 8.2 マーケットプレイスへの登録
 
-リポジトリの README の「プラグインを足すとき」の手順に従う。変えるのは、次の3つのファイルである。
+リポジトリの README の「プラグインを足すとき」の手順に従った。変えたのは、次の3つのファイルである。
 
-`.github/plugin/marketplace.json` と `.claude-plugin/marketplace.json` の、`plugins` の最後に、同じ1件を足す。
-
-```json
-{
-  "name": "wireshark-analysis-kit",
-  "description": "Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べるプラグイン。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える",
-  "version": "0.1.0",
-  "source": "./plugins/wireshark-analysis-kit"
-}
-```
-
-リポジトリの `README.md` は、2か所を変える。
-
-- 「プラグインの一覧」の表の最後に、次の1行を足す。
-
-  ```markdown
-  | [wireshark-analysis-kit](plugins/wireshark-analysis-kit/) | Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べる。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える。Claude Code でも使える | 0.1.0 |
-  ```
-
-- 「入れ方」の「Claude Code で使えるのは、embedded-debug-kit です。」を、「Claude Code で使えるのは、embedded-debug-kit と wireshark-analysis-kit です。」に直す。
+| ファイル | 変えたこと |
+| --- | --- |
+| [.github/plugin/marketplace.json](../../../../.github/plugin/marketplace.json) と [.claude-plugin/marketplace.json](../../../../.claude-plugin/marketplace.json) | `plugins` の最後に、同じ1件を足した。項目は、`name`、`description`、`version`、`source` の4つである。`source` は `./plugins/wireshark-analysis-kit` である |
+| リポジトリの [README.md](../../../../README.md) | 「プラグインの一覧」の表の最後に、1行を足した。「入れ方」の、Claude Code で使えるプラグインの文に、wireshark-analysis-kit を足した |
 
 版（0.1.0）は、2つのマニフェスト、2つの一覧、README の表、仕様書、設計書で同じにする。テストで確かめる（9.4 の `test_versions_match`）。
 
@@ -1527,82 +1511,25 @@ Windows PowerShell 5.1 のファイル（run_powershell.ps1。BOM 付きの UTF-
 
 ### 9.6 CI
 
-`.github/workflows/wireshark-analysis-kit.yml` を、次の中身で作る（REQ-803）。
-
-```yaml
-# wireshark-analysis-kit のテストを、実物の tshark を入れた Windows と Linux のマシンで動かす。
-# AI を動かして確かめる試験（tests/ai）は、費用がかかるので動かさない。
-name: wireshark-analysis-kit
-
-on:
-  push:
-    paths:
-      - 'plugins/wireshark-analysis-kit/**'
-      - '.github/plugin/marketplace.json'
-      - '.claude-plugin/marketplace.json'
-      - 'README.md'
-      - '.github/workflows/wireshark-analysis-kit.yml'
-  pull_request:
-    paths:
-      - 'plugins/wireshark-analysis-kit/**'
-      - '.github/plugin/marketplace.json'
-      - '.claude-plugin/marketplace.json'
-      - 'README.md'
-      - '.github/workflows/wireshark-analysis-kit.yml'
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-env:
-  PYTHONDONTWRITEBYTECODE: '1'
-
-jobs:
-  tests:
-    name: テスト（${{ matrix.os }}）
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-24.04]
-    defaults:
-      run:
-        working-directory: plugins/wireshark-analysis-kit
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-      - uses: astral-sh/setup-uv@v6
-      - name: tshark を入れる（Linux）
-        if: runner.os == 'Linux'
-        run: sudo apt-get update --quiet && sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet tshark
-      - name: tshark を入れる（Windows）
-        if: runner.os == 'Windows'
-        run: choco install wireshark --yes --no-progress
-      # 入れ損ねたまま進まないように、先に確かめる。版も、ここで記録に残る
-      - name: tshark を使えることを確かめる
-        run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
-      - name: スキルのテスト
-        working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
-        run: python -m unittest discover -s tests -v
-      - name: 文書のテスト
-        run: python -m unittest discover -s tests/docs -v
-```
+CI の定義は、[.github/workflows/wireshark-analysis-kit.yml](../../../../.github/workflows/wireshark-analysis-kit.yml) にある（REQ-803）。
 
 CI のことばを、先に説明する。ジョブは、CI が1台のマシンで続けて動かす、ひとまとまりの手順である。Chocolatey（`choco`）は、Windows にソフトウェアを入れるための道具である。GitHub の Windows のマシンで使える（このリポジトリの、ほかの CI でも使っている）。
 
 | 決めたこと | 理由 |
 | --- | --- |
+| 動かすのは、プラグインのフォルダ、2つの `marketplace.json`、リポジトリの `README.md`、CI の定義のどれかが変わったとき | 文書のテスト（`test_versions_match`）が、プラグインの外の3つのファイルも見るからである |
 | OS は `windows-latest` と `ubuntu-24.04`。ジョブは、OS ごとに1つずつ、合わせて2つ | 利用者の PC は Windows。Linux でも動く（REQ-012、REQ-803）。`ubuntu-24.04` と決めるのは、そのパッケージの tshark が 4.2.2 で、対応するいちばん古い版（4.2）を確かめられるからである |
 | Python は、そのときの最新の安定版（`3.x`）の1つだけ | 仕様書は、Python の版を決めていない（3.1）。古い版の Python のためのジョブは、問題が見つかってから足す |
 | Windows では、tshark を PATH に入れない | 決まった場所から探す動き（REQ-102）が、そのまま確かめられる |
 | Linux は Ubuntu のパッケージ、Windows は Chocolatey のパッケージで入れる | Linux は 4.2.2、Windows はそのときの最新になる。対応するいちばん古い版と、新しい版の両方で、同じテストが動く |
+| テストの前に、`check` を動かす | tshark を入れ損ねたまま、先へ進まないようにする |
 | `UV_PYTHON` は、指定しない | uv は、PATH にある Python（`setup-python` が入れたもの）を使う。`.python-version` に左右されないことは、テストが確かめる（9.4） |
 | テストの手順は、OS ごとのジョブの中で、続けて動かす | どのテストも tshark が要る。手順ごとにジョブを分けると、tshark を入れる手順が増える |
+| Linux では、`test_lua_as_root_is_refused` の1つだけを、`sudo` を付けて、root でも動かす | GitHub の Linux のマシンは、root でないユーザーで手順を動かす。このテストの最後の確かめ（何も差し替えずに、F18 を見るところ）は、root のときだけ動く（9.5）。root と、root でないユーザーの両方で確かめるために、この1つだけを足す |
+| 版を記録に残す手順を置く（tshark と、その中の Lua。Python、uv、シェル）。失敗しても、合否には関わらせない | テストの結果を読むときに、どの版での結果かが要る（計測の計画） |
+| Windows では、空白を入れずに書いた条件を、Git Bash から1回渡して、結果を記録に残す。失敗しても、合否には関わらせない | SKILL.md が、書かないように伝える書き方である（7.1）。テストには入れない（9.5）。実物の Git Bash が値を書き換えるかを、記録として残す（計測の計画） |
 
-この CI は、まだ1回も動かしていない。Windows での動きと、新しい版の tshark での動きは、この CI の最初の実行で確かめる（計測の計画）。GitHub の Linux のマシンは、root でないユーザーで手順を動かすので、Lua を読ませるテスト（9.1）は飛ばされないはずである。最初の実行の記録で、飛ばされたテストがないことを確かめる。
+Windows での動きと、新しい版の tshark での動きは、この CI で確かめる。GitHub の Linux のマシンは、root でないユーザーで手順を動かすので、Lua を読ませるテスト（9.1）は飛ばされないはずである。CI の記録で、飛ばされたテストがないことを確かめる。結果は、[実測の記録](measurements.md)に書く。
 
 ### 9.7 AI を動かして確かめる試験
 

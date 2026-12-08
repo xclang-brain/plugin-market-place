@@ -1,0 +1,97 @@
+# wireshark-analysis-kit のテストを、実物の tshark を入れた Windows と Linux のマシンで動かす。
+# AI を動かして確かめる試験（tests/ai）は、費用がかかるので動かさない。
+name: wireshark-analysis-kit
+
+on:
+  push:
+    paths:
+      - 'plugins/wireshark-analysis-kit/**'
+      - '.github/plugin/marketplace.json'
+      - '.claude-plugin/marketplace.json'
+      - 'README.md'
+      - '.github/workflows/wireshark-analysis-kit.yml'
+  pull_request:
+    paths:
+      - 'plugins/wireshark-analysis-kit/**'
+      - '.github/plugin/marketplace.json'
+      - '.claude-plugin/marketplace.json'
+      - 'README.md'
+      - '.github/workflows/wireshark-analysis-kit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  tests:
+    name: テスト（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    defaults:
+      run:
+        working-directory: plugins/wireshark-analysis-kit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      - uses: astral-sh/setup-uv@v6
+      - name: tshark を入れる（Linux）
+        if: runner.os == 'Linux'
+        run: sudo apt-get update --quiet && sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet tshark
+      - name: tshark を入れる（Windows）
+        if: runner.os == 'Windows'
+        run: choco install wireshark --yes --no-progress
+      # 入れ損ねたまま進まないように、先に確かめる。版も、ここで記録に残る
+      - name: tshark を使えることを確かめる
+        run: python skills/wireshark-analysis/scripts/wireshark_analysis.py check
+      # テストの結果を読むときに要る版を、記録に残す（tshark と、その中の Lua。Python、uv、シェル）。合否には関わらない
+      - name: 版を記録に残す（Linux）
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          tshark --version
+          python --version
+          uv --version
+          bash --version
+      - name: 版を記録に残す（Windows）
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          & "$env:ProgramFiles\Wireshark\tshark.exe" --version
+          python --version
+          uv --version
+          "PowerShell 7: " + $PSVersionTable.PSVersion.ToString()
+          powershell -NoProfile -Command '"Windows PowerShell: " + $PSVersionTable.PSVersion.ToString()'
+          & "$env:ProgramFiles\Git\bin\bash.exe" --version
+      - name: スキルのテスト
+        working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
+        run: python -m unittest discover -s tests -v
+      # tshark は、Linux の root では、Lua ディセクタを読み込まない。スクリプトがそれを断ることは、root で動かしたときだけ、
+      # 何も差し替えずに確かめられる。上の手順は root でないので、このテスト1つだけを、root でも動かす
+      - name: root で Lua ディセクタを断ることのテスト（Linux）
+        if: runner.os == 'Linux'
+        working-directory: plugins/wireshark-analysis-kit/skills/wireshark-analysis
+        run: >-
+          sudo env "PATH=$PATH" "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+          python -B -m unittest -v
+          tests.test_wireshark_analysis.ProprietaryProtocolTest.test_lua_as_root_is_refused
+      - name: 文書のテスト
+        run: python -m unittest discover -s tests/docs -v
+      # SKILL.md が「書かない」と決めた書き方（演算子の前後に空白のない条件）を、Git Bash がどう変えるかを、記録に残す。
+      # テストではない。合否には関わらない（実測の記録の、計測の計画）
+      - name: 参考：空白のない条件を、Git Bash から渡したときの結果（Windows）
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: bash
+        run: >-
+          python skills/wireshark-analysis/scripts/wireshark_analysis.py list
+          skills/wireshark-analysis/tests/captures/tcp_normal.pcap
+          --filter 'frame.number==4&&http.request.uri.path=="/status"' --limit 3
