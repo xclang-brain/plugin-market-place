@@ -16,7 +16,7 @@ tshark（4.2 以上）と uv が要る。ないときは、テストは失敗す
 Linux で、root のユーザーか root のグループで動かすと、tshark は Lua ディセクタを読み込まない。
 スクリプトは、このとき、Lua ディセクタを指定した操作を断る（REQ-515）。
 そこで、root のときだけ、実物の tshark に Lua を読ませるところを飛ばす。
-test_lua_dissector と test_personal_lua_is_not_loaded は全部を、test_broken_lua_is_an_error と
+test_lua_dissector と test_installed_lua_is_used と test_lua_that_is_already_loaded は全部を、test_broken_lua_is_an_error と
 test_overview_drops_the_frame_layer は一部を飛ばす。
 root の環境では、unshare -U python3 -B -m unittest discover -s tests -v として動かすと、飛ばされない。
 偽の tshark に --lua を渡すところは、スクリプトに「root でない」と答えさせて（as_root）、root でも動かす。
@@ -358,6 +358,9 @@ eth                                      frames:1 bytes:57
 |---------------------------------|
 ===================================
 """
+
+# 利用者の Lua のフォルダの、ホームからの場所（設計書の 3.7）
+PERSONAL_LUA = ("Wireshark", "plugins") if os.name == "nt" else (".local", "lib", "wireshark", "plugins")
 
 # 利用者が Wireshark に入れた Lua に見立てたもの（設計書の 9.4 の mine.lua）。
 # UDP の 40100 番のパケットの、プロトコルの列を MINE に変える
@@ -1258,7 +1261,10 @@ class ProprietaryProtocolTest(unittest.TestCase):
                 self.assertIn(words, text)
 
     def test_only_the_given_lua_is_passed(self):
-        """REQ-512、REQ-513：tshark に渡す Lua は、--lua に書かれたものだけ。中身は確かめない。"""
+        """REQ-512、REQ-513：tshark に渡す Lua は、--lua に書かれたものと、利用者が Wireshark に入れてあるものだけ。中身は確かめない。
+
+        このテストを動かす PC の、利用者の Lua のフォルダには、Lua がないものとする。
+        """
         patch, calls = fake_tshark()
         with patch:
             success(run_main("list", TOYP))
@@ -1574,22 +1580,83 @@ class SafetyTest(unittest.TestCase):
             self.assertEqual(options["env"].get("PATH"), os.environ.get("PATH"))
 
     @skip_as_root
-    def test_personal_lua_is_not_loaded(self):
-        """REQ-512、REQ-606：利用者が Wireshark に入れた Lua は、読み込まない。--lua で渡したものだけを読む。"""
+    def test_installed_lua_is_used(self):
+        """REQ-516、REQ-606：利用者が Wireshark に入れてある Lua ディセクタは、--lua で渡さなくても使う。"""
         with tempfile.TemporaryDirectory() as home:  # 利用者のホームに見立てる
-            parts = ("Wireshark", "plugins") if os.name == "nt" else (".local", "lib", "wireshark", "plugins")
-            folder = os.path.join(home, *parts)  # 利用者の Lua のフォルダ
+            folder = os.path.join(home, *PERSONAL_LUA)  # 利用者の Lua のフォルダ
             os.makedirs(folder)
-            write_file(folder, "mine.lua", MINE_LUA)
+            lua = write_file(folder, "mine.lua", MINE_LUA)
             env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, APPDATA=home)
-            # まず、この Lua が効くことを確かめる。効かない置き方では、何も確かめないまま、テストが通ってしまう
+            # まず、この置き方で、tshark がこの Lua を読むことを確かめる。読まない置き方では、何も確かめないまま、テストが通ってしまう
             self.assertEqual(first_packet(env, TOYP, "_ws.col.protocol"), "MINE")
             before = snapshot(home)
-            self.assertEqual(success(run("list", TOYP, env=env))["rows"][0][4], "UDP")
+            result = success(run("list", TOYP, env=env))
+            self.assertEqual(result["rows"][0][4], "MINE")
+            self.assertEqual(values_after("-X", result["tshark"]["args"]), ["lua_script:" + lua])
+            self.assertNotIn("note", result["tshark"])
             names = [name for name, packets in protocols(success(run("overview", TOYP, env=env)))]
-            self.assertNotIn("mine", names)
-            self.assertEqual(success(run("list", TOYP, "--lua", TOYP_LUA, env=env))["rows"][0][4], "TOYP")
+            self.assertIn("mine", names)
+            # --lua で渡したものは、入れてあるものの後ろに並ぶ
+            result = success(run("list", TOYP, "--lua", TOYP_LUA, env=env))
+            self.assertEqual(values_after("-X", result["tshark"]["args"]), ["lua_script:" + lua, "lua_script:" + TOYP_LUA])
             self.assertEqual(snapshot(home), before)
+
+    def test_installed_lua_order(self):
+        """REQ-516：入れてある Lua ディセクタは、tshark が自分で読むときと同じものを、同じ順に渡す（設計書の 3.7）。"""
+        with tempfile.TemporaryDirectory() as home:
+            with mock.patch.dict(os.environ, {"HOME": home, "APPDATA": home}):
+                self.assertEqual(load(SCRIPT).installed_lua(), [])  # フォルダがないとき
+                folder = os.path.join(home, *PERSONAL_LUA)
+                os.makedirs(os.path.join(folder, "sub"))
+                for name in ("b.lua", "C.LUA", "init.lua", ".hidden.lua", "notes.txt",
+                             os.path.join("sub", "a.lua"), os.path.join("sub", "init.lua")):
+                    write_file(folder, name)
+                found = load(SCRIPT).installed_lua()
+            # 下のフォルダが先。名前は、文字の番号の順（大文字が先）。いちばん上の init.lua と、. で始まるものと、.lua でないものは、除く
+            self.assertEqual(found, [os.path.join(folder, "sub", "a.lua"), os.path.join(folder, "sub", "init.lua"),
+                                     os.path.join(folder, "C.LUA"), os.path.join(folder, "b.lua")])
+
+    @skip_as_root
+    def test_lua_that_is_already_loaded(self):
+        """REQ-517：--lua で渡された Lua ディセクタと同じプロトコルのものが、すでに読み込まれているときは、失敗にしない。
+
+        先に読み込まれたものを使い、そのことを、結果の tshark の note で知らせる。
+        """
+        with tempfile.TemporaryDirectory() as home:
+            folder = os.path.join(home, *PERSONAL_LUA)
+            os.makedirs(folder)
+            shutil.copy(TOYP_LUA, folder)  # 利用者が、Wireshark に入れてある
+            env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, APPDATA=home)
+            result = success(run("list", TOYP, "--filter", "toyp.type == 3", "--lua", TOYP_LUA, env=env))
+            self.assertEqual([row[0] for row in result["rows"]], [6])
+            self.assertEqual(result["rows"][0][4], "TOYP")
+            self.assertIn("toyp.lua", result["tshark"]["note"])
+            self.assertIn(("toyp", 9), protocols(success(run("overview", TOYP, "--lua", TOYP_LUA, env=env))))
+            # 書き方の誤った Lua が混ざっていれば、失敗にする（REQ-514）
+            broken = write_file(home, "broken.lua", b"local x = (\n")
+            failure("F9", run("list", TOYP, "--lua", TOYP_LUA, "--lua", broken, env=env))
+        # 同じ Lua を2回渡したときも、同じである
+        result = success(run("list", TOYP, "--lua", TOYP_LUA, "--lua", TOYP_LUA))
+        self.assertEqual(result["rows"][0][4], "TOYP")
+        self.assertIn("toyp.lua", result["tshark"]["note"])
+
+    def test_only_repeated_lua_is_forgiven(self):
+        """REQ-517、REQ-514：失敗にしないのは、tshark の Lua のメッセージが、どれも「同じプロトコルが2つ」のときだけ。"""
+        repeated = ("tshark: Lua: Error during loading:\n"
+                    "/x/toyp.lua:3: bad argument #2 to 'Proto' (Proto_new: there cannot be two protocols with the same %s)\n"
+                    "stack traceback:\n\t[C]: in function 'Proto'\n")
+        for same in ("description", "name"):
+            patch, calls = fake_tshark(stderr=repeated % same)
+            with patch, as_root(False):
+                result = success(run_main("list", TOYP, "--lua", TOYP_LUA))
+            self.assertIn("/x/toyp.lua", result["tshark"]["note"])
+        patch, calls = fake_tshark(stderr=repeated % "name" + "tshark: Lua: syntax error: /x/other.lua:1: unexpected symbol\n")
+        with patch, as_root(False):
+            failure("F9", run_main("list", TOYP, "--lua", TOYP_LUA))
+        # --lua がなければ、tshark の Lua のメッセージは、見ない（これまでと同じ）
+        patch, calls = fake_tshark(stderr=repeated % "name")
+        with patch:
+            self.assertNotIn("note", success(run_main("list", TOYP))["tshark"])
 
     def test_time_is_relative(self):
         """REQ-606：時刻は、キャプチャの始まりからの秒で返す。PC の時間帯での時刻は、返さない。"""
