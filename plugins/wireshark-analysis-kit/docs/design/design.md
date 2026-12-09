@@ -89,7 +89,7 @@ plugins/wireshark-analysis-kit/
 │           ├── toyp_spec.md             テスト用のプロトコルの仕様書
 │           └── toyp.lua                 テスト用の Lua ディセクタ
 └── tests/
-    ├── docs/test_docs.py                版の一致、要件の追跡、マニフェスト、README のテスト
+    ├── docs/test_docs.py                版の一致、要件の追跡、マニフェストのテスト
     └── ai/cases.md                      AI を動かして確かめる試験の、依頼文と正解（手で動かす）
 ```
 
@@ -1046,32 +1046,9 @@ SKILL.md の中では、手引きの名前を、`[reference/tcp.md](reference/tc
 
 ### 7.5 README.md（使い方の文書）
 
-使い方の文書は、これ1つである。「です・ます」で書く。節は、この順にする。
+README は、利用者のための文書である。プラグインの概要、入れ方、使い方、使う前に知っておく大事なことだけを、短く書く。仕様を網羅する文書ではない。細かい動きは、仕様書とこの設計書に書く。
 
-| 節 | 書くこと |
-| --- | --- |
-| （見出しの直後） | 何をするプラグインかを、2〜3行で書く。しないこと（新たに通信を記録すること、セキュリティの判断）も書く |
-| `## 必要なもの` | GitHub Copilot CLI（1.0.107 以降）か Claude Code。uv（PC に Python がないときは、uv が Python を取ってくることがある）。tshark 4.2 以上（Windows では、Wireshark を入れると、一緒に入る。Ubuntu や Debian では、Wireshark とは別のパッケージなので、入れ方を添える）。Windows か Linux の PC。macOS では確かめていないこと（REQ-012） |
-| `## インストール` | `copilot plugin marketplace add xclang-brain/plugin-market-place` と `copilot plugin install wireshark-analysis-kit@plugin-market-place`。Claude Code では、`copilot` を `claude` に読み替えること |
-| `## 使い方` | 依頼の例を3つ（つながらない原因を調べる、MQTT のやり取りを調べる、独自のプロトコルを調べる）。AI が返す報告の形 |
-| `## 独自のプロトコルを調べるとき` | プロトコルの仕様書（Markdown）と Lua ディセクタは、利用者が用意して、場所を依頼で伝えること。どちらか一方だけでも、調べられること。プラグインは、どちらも作らないこと。Linux では、root のユーザーか root のグループで動かすと、Lua ディセクタを指定した操作が、失敗を返すこと（tshark が、root では Lua ディセクタを読み込まないため）。root でないユーザーで動かすこと |
-| `## 知っておくこと` | 下の8つ |
-| `## してはいけないこと` | 出所の分からないキャプチャや Lua ディセクタを、そのまま使わない。認証情報や個人の情報が入ったキャプチャを、社内の決まりを確かめずに使わない |
-
-`## 知っておくこと` に書くことは、8つである。文は、実物の [README.md](../../README.md) にある。
-
-| 番号 | 書くこと | もとになる決まり |
-| --- | --- | --- |
-| 1 | スクリプトの結果は、AI の事業者に送られること | REQ-705 |
-| 2 | キャプチャには、第三者の認証情報や個人の情報が入っていることがあること。プラグインは、それを伏せないこと | REQ-705 |
-| 3 | 出所の分からないキャプチャや Lua ディセクタを使うことには、危険があること。tshark を最新に保つこと | REQ-705 |
-| 4 | 実行の確認を減らしたいときは、利用者の CLI の設定で行うこと | REQ-705、REQ-022 |
-| 5 | 結果を自分で確かめる方法（結果の `tshark` の `args` と、環境変数 `WIRESHARK_CONFIG_DIR` と `HOME`） | REQ-608、3.7 |
-| 6 | スクリプトの出力をそのまま見ると、日本語が `\u3042` のような形で出ること | 3.3 |
-| 7 | スクリプトは、ファイルを作らないこと。uv は、自分のキャッシュのフォルダに書き込むこと | 12章の7番 |
-| 8 | uv は、作業フォルダか、その上のフォルダに `.venv` があると、その中の Python でスクリプトを動かすこと。uv の動きの説明として、1行だけ書く。注意としては、書かない | 3.1 |
-
-「匿名化する」「安全にする」と約束する文は、書かない（憲章 第32条3項）。
+README の文面は、テストで確かめない。文は、実物の [README.md](../../README.md) にある。
 
 ### 7.6 文面のテストが探す言葉
 
@@ -1088,10 +1065,6 @@ SKILL.md の中では、手引きの名前を、`[reference/tcp.md](reference/tc
 | SKILL.md | `## してはいけないこと` | `仕様書からは分からない` | REQ-503 |
 | SKILL.md | `## してはいけないこと` | `tshark を直接動かさない`、`件数を自分で数えない`、`全部を見た結果として伝えない`、`証明として扱わない`、`キャプチャを書き換えない`、`約束しない`、`セキュリティの判断をしない`、`` `2>/dev/null` を足さない ``、`依頼に合わない手引きを読まない`、`読んだ手引きが指している節は、読む`、`見出しを、足さない` | REQ-018、REQ-602、REQ-603、REQ-704 |
 | reference/proprietary-protocols.md | どこか | `ポート`、`--hex`、`並び`、`合わないパケット`、`仕様書からは分からない` | REQ-501、REQ-502、REQ-503 |
-| README.md | どこか | `macOS`、`確かめていません`、`\u3042` | REQ-012 |
-| README.md | `## 知っておくこと` | `AI の事業者に送られます`、`認証情報や個人の情報`、`出所の分からないキャプチャや Lua ディセクタ`、`CLI の設定` | REQ-705 |
-
-README.md には、`匿名化` という言葉を書かない。テストは、この言葉がないことも確かめる（憲章 第32条3項）。
 
 言葉を探すテストは、文が誤って消えたり、書き換わったりするのを防ぐためのものである。文面の見直しで、文を消しても、テストが気付かないところが見つかったので、仕様書の 12章の要件（REQ-703〜REQ-705）の言葉も、探すことにした。探す言葉は、決まりの文そのものにする。文の終わり（「…を付けない」「…も、足さない」）までを探す。`2>/dev/null` のような字だけや、`待ち時間` のような名詞だけを探すと、決まりを消しても、逆の意味に書き換えても、テストが気付かない（レビューで、写しを1か所ずつ、わざと壊して確かめた）。「報告の形」の形の中の見出しは、言葉を探すのではなく、`## ` の行の並びを、そのまま比べる。言葉を探すだけでは、見出しを入れ替えても、足しても、気付けないからである。言葉があることと、AI がそのとおりにふるまうことは、別である。AI のふるまいは、レビューと、AI を動かす試験（9.7）で確かめる。手引きの読み違えやすい点（REQ-702）は、言葉を探さない。
 
@@ -1481,8 +1454,6 @@ DissectorTable.get("udp.port"):add(40100, p)
 | `test_every_requirement_is_traced` | REQ-804 | 仕様書のどの要件も、設計書の `## 10. 要件の追跡` の章の中（この見出しから、次の `## ` の見出しの前まで）にある |
 | `test_every_requirement_has_a_test` | REQ-804 | 仕様書の5章〜11章のどの要件の番号も、`test_` で始まる Python のファイルのどれかにある |
 | `test_manifests` | REQ-011、REQ-022 | 2つのマニフェストが、8.1 のとおりである（`$schema` のほかは同じ。項目は、8.1 にあるものだけ。`name` は、プラグインのフォルダの名前と同じ）。プラグインの中に、`commands`、`hooks`、`agents`、`settings.json`、`settings.local.json`、`.mcp.json`、`mcp.json`、`evals`、`pyproject.toml`、`uv.lock` という名前のものがない |
-| `test_readme` | REQ-012、REQ-018 | README.md に、7.6 の「どこか」の言葉がある。`匿名化` という言葉がない。最後の `## ` の見出しが `## してはいけないこと` である |
-| `test_readme_notes` | REQ-705 | README.md の `## 知っておくこと` に、7.6 の言葉がある |
 
 仕様書の要件は、行の先頭が `- REQ-` ＋ 3けたの数 ＋ `：` の行から拾う。仕様書の5章〜11章の要件は、番号が 011 から 699 までのものである（11章の要件は、6xx）。`## ` の見出しを探すときは、コードの囲み（3つ続きのバッククォートで囲んだところ）の中の行を、見出しに数えない。
 
@@ -1582,13 +1553,13 @@ Claude Code での結果は、実測の記録の M21、M22、M24、M25 にある
 | REQ-002 | 仕様書の 13章の候補は、作らない（この設計書の 11章） | レビューで確かめる。同じ理由 |
 | REQ-003 | 9.1 の方針 | レビューで確かめる。テストを先にコミットし、失敗した記録を、作業の報告に残す |
 | REQ-011 | マニフェスト2つ（8.1）。スキルは1つを両方で使う（7.1） | `test_manifests`、`test_versions_match`、`test_versions_match_inside_the_plugin`、`test_no_dollar_digit`。Claude Code は `claude plugin validate` でも確かめた（M16）。GitHub Copilot CLI での読み込みは、計測の計画 |
-| REQ-012 | 3.6（OS ごとの場所）、3.7、README（7.5） | CI が Windows と Linux の両方で全部のテストを動かす。`test_paths_with_spaces_and_japanese`、`test_readme` |
+| REQ-012 | 3.6（OS ごとの場所）、3.7、README（7.5） | CI が Windows と Linux の両方で全部のテストを動かす。`test_paths_with_spaces_and_japanese` |
 | REQ-013 | 2章（スキルのフォルダの中に、スクリプトもテストも置く） | `test_copied_skill_runs_with_uv_and_creates_nothing` |
 | REQ-014 | 3.1 | `test_uses_only_the_standard_library`、`test_copied_skill_runs_with_uv_and_creates_nothing`、`test_command_form` |
 | REQ-015 | 3.3 | `test_output_is_one_line_of_ascii_json`、`test_runs_from_the_shell`、`test_instruction_like_text_stays_data`、`test_result_rules` |
 | REQ-016 | 3.4 | `test_exit_codes` |
 | REQ-017 | 3.9 | `test_failures_explain_what_to_check` |
-| REQ-018 | 7.1、7.2、7.5（最後の節は「してはいけないこと」） | `test_last_section_is_prohibitions`、`test_sections_and_report_form`、`test_other_prohibitions`、`test_readme`。文が簡潔で自然な日本語かどうかは、レビューで確かめる（機械では判定できない） |
+| REQ-018 | 7.1、7.2 | `test_last_section_is_prohibitions`、`test_sections_and_report_form`、`test_other_prohibitions`。文が簡潔で自然な日本語かどうかは、レビューで確かめる（機械では判定できない） |
 | REQ-019 | 7.1（`wireshark-analysis`） | `test_frontmatter` |
 | REQ-020 | 3.6 | `test_old_tshark_is_refused`、`test_check_returns_path_and_version` |
 | REQ-021 | 2章、3.2、7.2 | `test_one_script_and_four_guides`、`test_only_four_operations`、`test_command_form` |
@@ -1630,7 +1601,7 @@ Claude Code での結果は、実測の記録の M21、M22、M24、M25 にある
 | REQ-702 | 7.2（どの手引きも、最後の「してはいけないこと」に書く） | レビューで確かめる。AI が実際に読み違えないかは、9.7 の1〜3番。言葉を探すテストは作らない（7.6） |
 | REQ-703 | 7.4 | `test_sections_and_report_form`（SKILL.md の「報告の形」に、6つの見出しと、根拠の書き方があること）。AI の所見がこの形になるかは、9.7 |
 | REQ-704 | 7.1、7.4 | `test_result_rules`、`test_other_prohibitions`（決まりの文があること）。AI が実際に数をそのまま使うかは、9.7 |
-| REQ-705 | 7.5 | `test_readme_notes`（README の「知っておくこと」に、4つがあること） |
+| REQ-705 | 7.5 | テストでは確かめない（README の文面は、テストで縛らない） |
 | REQ-801 | 9.2 | `test_captures_match_the_generator`。第三者のキャプチャを置いていないことは、レビューで確かめる（キャプチャのファイルは、2章の5つだけである） |
 | REQ-802 | 9.2、9.3 | `test_captures_match_the_generator`。5つのキャプチャは、9.4 のテストが使う |
 | REQ-803 | 9.6 | レビューで確かめる（CI の定義を読む）。CI の最初の実行の結果は、実測の記録の M20 にある |

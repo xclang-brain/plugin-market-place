@@ -1,6 +1,6 @@
 """プラグイン全体の文書のテスト。
 
-版の一致、要件の追跡、マニフェスト、README を確かめる。
+版の一致、要件の追跡、マニフェストを確かめる。
 確かめることは、設計書（docs/design/design.md）の 9.4 の表にある。
 
 動かし方（プラグインのフォルダで）：
@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[2]  # プラグインのフォルダ
 REPO = ROOT.parents[1]  # リポジトリのフォルダ。プラグインは、その plugins/ の下にある
 SPEC = ROOT / "docs" / "specs" / "requirements.md"
 DESIGN = ROOT / "docs" / "design" / "design.md"
-README = ROOT / "README.md"
 MANIFESTS = [ROOT / "plugin.json", ROOT / ".claude-plugin" / "plugin.json"]
 MARKETS = [REPO / ".github" / "plugin" / "marketplace.json", REPO / ".claude-plugin" / "marketplace.json"]
 REPO_README = REPO / "README.md"
@@ -131,29 +130,6 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(claude, copilot, ".claude-plugin/plugin.json は、plugin.json から $schema を除いたものにします")
         found = sorted(str(p.relative_to(ROOT)) for p in ROOT.rglob("*") if p.name in NOT_ALLOWED)
         self.assertEqual(found, [], "プラグインに置かない名前のものがあります")
-
-    def test_readme(self):
-        """REQ-012、REQ-018：README.md に、macOS では確かめていないことが書いてある。最後の節は「してはいけないこと」である。
-
-        日本語の出方の例は、6文字の「\\u3042」で書いてある（文字の「あ」に化けていない）。
-        「匿名化」という言葉は、書いていない（憲章 第32条3項。約束する書き方をしない）。
-        """
-        text = self.read(README)
-        for word in ["macOS", "確かめていません", "\\u3042"]:
-            if word not in text:
-                self.fail(f"README.md に、「{word}」がありません")
-        self.assertNotIn("匿名化", text, "README.md に書かない言葉")
-        headings = [heading for heading, _ in sections(text)]
-        self.assertEqual(headings[-1:], ["## してはいけないこと"], "README.md の最後の「## 」の見出し")
-
-    def test_readme_notes(self):
-        """REQ-705：README.md の「知っておくこと」の節に、仕様書が求める4つのことが書いてある。"""
-        bodies = [body for heading, body in sections(self.read(README)) if heading == "## 知っておくこと"]
-        if not bodies:
-            self.fail("README.md に、「## 知っておくこと」の節がありません")
-        for word in ["AI の事業者に送られます", "認証情報や個人の情報", "出所の分からないキャプチャや Lua ディセクタ", "CLI の設定"]:
-            if word not in bodies[0]:
-                self.fail(f"README.md の「## 知っておくこと」の節に、「{word}」がありません")
 
 
 if __name__ == "__main__":
