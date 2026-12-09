@@ -67,7 +67,7 @@ TSHARK_FAILED = {
        "キャプチャを取り直すか、Wireshark で開いて保存し直してください。",
     3: "キャプチャを開けませんでした。場所と、.pcap か .pcapng のファイルであることを確かめてください。",
     4: "tshark が、条件（表示フィルタ）を受け付けませんでした。書き方の誤りか、tshark にないフィールドの名前です。"
-       "tshark のメッセージを見て、条件を直してください。独自のプロトコルのフィールドは、--lua を付けたときだけ使えます。",
+       "tshark のメッセージを見て、条件を直してください。独自のプロトコルのフィールドは、その Lua ディセクタが Wireshark に入っているか、--lua で渡したときだけ使えます。",
 }
 TSHARK_FAILED[14] = TSHARK_FAILED[2]  # tshark 4.6 は、キャプチャを最後まで読めなかったときの終了コードを、2 から 14 に変えた
 
@@ -183,6 +183,35 @@ def runs_as_linux_root():
     return sys.platform == "linux" and 0 in (os.getuid(), os.geteuid(), os.getgid(), os.getegid())
 
 
+def installed_lua(folder=None):
+    """利用者が Wireshark に入れてある Lua（利用者の Lua のフォルダの中の .lua）の場所を、tshark が読む順に返す（REQ-516）。
+
+    tshark には、利用者の設定を読ませない（run_tshark）。そうすると、tshark は、このフォルダの Lua も読まなくなる。
+    だから、スクリプトが、tshark と同じ選び方で探して、渡す。下のフォルダが先で、名前は文字の番号の順である。
+    . で始まるファイルと、いちばん上の init.lua は、tshark も読まない。
+    """
+    top = folder is None
+    if top and os.name == "nt":
+        if not os.environ.get("APPDATA"):
+            return []
+        folder = os.path.join(os.environ["APPDATA"], "Wireshark", "plugins")
+    elif top:
+        folder = os.path.join(os.path.expanduser("~"), ".local", "lib", "wireshark", "plugins")
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:  # フォルダがない、読めない
+        return []
+    found = []
+    for name in names:
+        if os.path.isdir(os.path.join(folder, name)):
+            found += installed_lua(os.path.join(folder, name))
+    for name in names:
+        if (name.lower().endswith(".lua") and not name.startswith(".") and not (top and name == "init.lua")
+                and os.path.isfile(os.path.join(folder, name))):
+            found.append(os.path.join(folder, name))
+    return found
+
+
 def read_capture(tshark, options, operation_args):
     """キャプチャを読む tshark を動かして、標準出力を返す。失敗したときは、Stop を起こす。
 
@@ -192,6 +221,8 @@ def read_capture(tshark, options, operation_args):
     args = ["-n", "-r", options.capture]  # -n は、名前解決を切る（REQ-606）
     for spec in options.decode_as:
         args += ["-d", spec]
+    for path in installed_lua():  # 利用者が Wireshark に入れてある Lua は、指定がなくても使う（REQ-516）
+        args += ["-X", "lua_script:" + path]
     for path in options.lua:
         # tshark は、Lua ディセクタのファイルを開けなくても、失敗にしない。独自のプロトコルを読めていない結果が、
         # 成功として返ってしまう。だから、開けることを、先に確かめる。中身は、読まない（REQ-513）。
@@ -211,9 +242,16 @@ def read_capture(tshark, options, operation_args):
     # -2 は、キャプチャを2回読む指定である。あとのパケットを見ないと決まらない値も出る（REQ-308）
     done = run_tshark(tshark, args + ["-2"] + operation_args)
     # Lua ディセクタの書き方が誤っていても、tshark は成功で終わることがある。終了コードより先に、メッセージで見分ける
-    if options.lua and re.search(r"(?m)^tshark: Lua: ", done.stderr):  # F9
-        raise Stop(2, "tshark が、Lua ディセクタを読み込めませんでした。"
-                      "tshark のメッセージを、Lua ディセクタを用意した人に伝えてください。", done.stderr)
+    if options.lua and re.search(r"(?m)^tshark: Lua: ", done.stderr):
+        # 同じプロトコルの Lua ディセクタが、すでに読み込まれているときは、失敗にしない（REQ-517）。
+        # tshark は、後のものを読まずに、先に読み込んだもので、キャプチャを読んでいる
+        repeated = re.findall(r"(?m)^(.+?):\d+: .*there cannot be two protocols with the same", done.stderr)
+        if len(repeated) < len(re.findall(r"(?m)^tshark: Lua: ", done.stderr)):  # F9
+            raise Stop(2, "tshark が、Lua ディセクタを読み込めませんでした。"
+                          "tshark のメッセージを、Lua ディセクタを用意した人に伝えてください。", done.stderr)
+        tshark["note"] = (f"Lua ディセクタ {'、'.join(repeated)} は、読み込んでいません。"
+                          "同じプロトコルの Lua ディセクタが、すでに読み込まれているからです（Wireshark に入れてあるもの、など）。"
+                          "先に読み込まれたものを使いました。")
     # 失敗の終了コードのときは、標準出力を使わない。途中で切れたキャプチャでは、途中までの結果が出ているからである
     if done.returncode in TSHARK_FAILED:  # F10〜F13
         raise Stop(2, TSHARK_FAILED[done.returncode], done.stderr)

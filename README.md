@@ -26,7 +26,7 @@ copilot plugin install <プラグインの名前>@plugin-market-place
 | [ng-repro-pick](plugins/ng-repro-pick/) | 試験部門から毎週届く試験結果の Excel と試験仕様書の Word から、最初に実機の台で再現させる NG を1つ選び、pick.md のメモにする | 0.1.0 |
 | [handoff-compare-report](plugins/handoff-compare-report/) | 病棟の申し送りの3つの形（AI なし／AI が全体を下書き／事実の欄だけ AI）の机上の比較で、形ごとに漏れや時間を数え、結論つきの比較報告 compare_report.md を作る | 0.1.0 |
 | [embedded-debug-kit](plugins/embedded-debug-kit/) | 組み込み機器の C/C++ の不具合を、AI が実機で試しながら直す。スキル、作業エージェント、統括・検証エージェント、Web管理画面の4つの段階で使える。Claude Code でも使える | 0.1.0 |
-| [wireshark-analysis-kit](plugins/wireshark-analysis-kit/) | Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べる。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える。Claude Code でも使える | 0.1.0 |
+| [wireshark-analysis-kit](plugins/wireshark-analysis-kit/) | Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べる。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える。Claude Code でも使える | 0.2.0 |
 
 coverity-triage-kit の使い方と仕組みは、[説明サイト](https://xclang-brain.github.io/plugin-market-place/) でも読めます（ソースは `docs-site/`）。
 

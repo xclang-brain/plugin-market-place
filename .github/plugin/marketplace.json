@@ -52,7 +52,7 @@
     {
       "name": "wireshark-analysis-kit",
       "description": "Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べるプラグイン。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "source": "./plugins/wireshark-analysis-kit"
     }
   ]
