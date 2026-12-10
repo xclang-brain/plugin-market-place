@@ -1,6 +1,6 @@
 # wireshark-analysis-kit
 
-Wireshark のキャプチャ（.pcap / .pcapng）を AI に解析させるプラグインです。GitHub Copilot CLI と Claude Code で使えます。
+Wireshark のキャプチャ（.pcap / .pcapng）を AI に解析させるプラグインです。GitHub Copilot CLI で使えます。
 
 ## インストール
 
@@ -10,8 +10,6 @@ tshark 4.2 以降と [uv](https://docs.astral.sh/uv/) が必要です。Windows 
 copilot plugin marketplace add xclang-brain/plugin-market-place
 copilot plugin install wireshark-analysis-kit@plugin-market-place
 ```
-
-Claude Code では `copilot` を `claude` に置き換えてください。
 
 ## 使い方
 
@@ -27,5 +25,4 @@ Claude Code では `copilot` を `claude` に置き換えてください。
 
 ## 知っておくこと
 
-- **キャプチャの中身は AI の事業者に送られます。** 第三者の認証情報や個人の情報が含まれていても、そのまま送られます。
 - 出所の分からないキャプチャや Lua ディセクタには危険があります。Lua ディセクタはプログラムですが、プラグインは中身を確認しません。tshark は最新版を使ってください。
