@@ -75,10 +75,14 @@ WORDS = {
         "画面に出たとおりの文字と値を書く",
         "色を調べる操作の数値を添える",
         "「読めない」と書く",
+        "画面に出たとおりに「」で囲んで書き写す",
+        "前の行の結果で、することが変わる行は、自分で決めずに、止めて利用者に尋ねる",
+        "report の前に、各行の画像を見直す",
     ],
     "## 対話での操作": [
         "推測で押さず、尋ねる",
         "何をしたかと、結果の画面を伝える",
+        "ほかの接続先を頼まれたら、新しく start する",
     ],
     "## 日本語の入力": [
         "画面に出るキーボードをタップして入れる",
@@ -94,14 +98,38 @@ WORDS = {
         "「判定」の列を書かない",
         "認証に失敗したら、やり直さない",
         "スクリプトを通さずに、HMI につながない",
+        "設定ファイル（`.hmi-vnc/config.json`）を開いて読まない",
+        "環境変数の中身を表示しない",
+        "設定ファイルがもうあるときは、開かずに、利用者に直してもらう",
     ],
 }
 
 # 8.4 の、手引きのどこかにあるはずの言葉
 GUIDE_WORDS = ["No", "操作", "期待値", "## 対象", "## 前提"]
 
+# 8.4 の、手引きの「## してはいけないこと」の節にあるはずの言葉（その節の中で探す）
+GUIDE_PROHIBITION_WORDS = ["期待値と違ったときにすることを決める行を書かない"]
+
 # 8.4 の上限の数：スクリプトの定数の名前 → 設計書の値（3.2、10.2）
-LIMITS = {"LONGPRESS_MAX": 30, "DRAG_MAX": 10, "WAIT_MAX": 50}
+LIMITS = {"LONGPRESS_MAX": 30, "DRAG_MAX": 10, "WAIT_MAX": 50, "WAIT_DEFAULT": 30, "STILL_DEFAULT": 1}
+
+# 8.4 の、SKILL.md の「## コマンド」の引数の表の、行ごとの数。同じ数が、ほかの行にもあるので、行ごとに確かめる。
+# 行は、1つ目の列（引数）と2つ目の列（使える操作）で選ぶ。使える操作は、2つ目の列の、半角の小文字の英字の言葉
+# （`longpress`、`wait`、`time` など）の集まりで見る。
+# (行の名前, 引数, 使える操作の言葉, その言葉と同じ集まりか（偽なら、含めばよい）, その行にある言葉,
+#  {定数の名前: その数を書いた言葉の形})
+LIMIT_ROWS = [
+    ("longpress の --seconds", "--seconds 秒", {"longpress"}, True,
+     ["0.1〜30 秒", "省くと 2 秒"], {"LONGPRESS_MAX": "0.1〜{} 秒"}),
+    ("drag の --seconds", "--seconds 秒", {"drag"}, True,
+     ["0.1〜10 秒", "省くと 0.5 秒"], {"DRAG_MAX": "0.1〜{} 秒"}),
+    ("wait（time のとき）の --seconds", "--seconds 秒", {"wait", "time"}, False,
+     ["0.1〜50 秒"], {"WAIT_MAX": "0.1〜{} 秒"}),
+    ("--timeout", "--timeout 秒", {"wait"}, False,
+     ["0.1〜50 秒", "省くと 30 秒"], {"WAIT_MAX": "0.1〜{} 秒", "WAIT_DEFAULT": "省くと {} 秒"}),
+    ("--still", "--still 秒", {"wait"}, False,
+     ["0.1〜10 秒", "省くと 1 秒"], {"STILL_DEFAULT": "省くと {} 秒"}),
+]
 
 
 # ---- このファイルの道具 ----
@@ -244,16 +272,45 @@ class SkillTextTest(unittest.TestCase):
                 code, result, _ = run_main(cwd, name, "--run", NO_RUN)
                 self.assertEqual((code, result.get("error")), (2, "bad_arguments"), "知らない操作 %s" % name)
 
+    def argument_row(self, argument, operations, exact):
+        """SKILL.md の「## コマンド」の節の表から、1つ目の列が argument で、2つ目の列の操作の言葉が operations の行を選ぶ。
+
+        exact が真なら、操作の言葉の集まりが operations と同じ行。偽なら、operations を含む行。
+        行が1つだけでなければ、テストを失敗にする。その行のセルを、改行でつないだ文を返す。
+        """
+        found = []
+        for cells in table_rows(self.section("## コマンド")):
+            if len(cells) < 2 or " ".join(cells[0].replace("`", " ").split()) != argument:
+                continue
+            words = set(re.findall(r"[a-z]+", cells[1]))
+            if (words == operations) if exact else (operations <= words):
+                found.append("\n".join(cells))
+        self.assertEqual(len(found), 1, "SKILL.md の「## コマンド」の表に、引数 %s、使える操作 %s の行が1つだけあること"
+                         % (argument, "・".join(sorted(operations))))
+        return found[0]
+
     def test_limits_match_the_script(self):
-        """REQ-403、REQ-404、REQ-503：「## コマンド」の節に 30 秒、10 秒、50 秒があり、スクリプトの定数と同じ数である。"""
-        body = self.section("## コマンド")
-        for name, value in LIMITS.items():
-            self.assertIn("%d 秒" % value, body, "SKILL.md の「## コマンド」の節に、%s の数がありません" % name)
+        """REQ-403、REQ-404、REQ-503：「## コマンド」の引数の表の決まった行に、8.4 の数があり、スクリプトの定数と同じ数である。
+
+        同じ数が、ほかの行にもあるので、行ごとに確かめる。行は、1つ目の列（引数）と2つ目の列（使える操作）で選ぶ。
+        """
+        rows = {}
+        for name, argument, operations, exact, words, _constants in LIMIT_ROWS:
+            with self.subTest(row=name):
+                rows[name] = self.argument_row(argument, operations, exact)
+                missing = [word for word in words if word not in rows[name]]
+                self.assertEqual(missing, [], "SKILL.md の引数の表の「%s」の行にない言葉（設計書の 8.4）" % name)
         self.assertTrue(SCRIPT.is_file(), "スクリプトがありません：%s" % SCRIPT)
         module = load_script()
         for name, value in LIMITS.items():
             self.assertEqual(getattr(module, name), value, "スクリプトの定数 %s（3.2、10.2）" % name)
-            self.assertIn(number_text(getattr(module, name)) + " 秒", body, "定数 %s の数が SKILL.md にない" % name)
+        for name, _argument, _operations, _exact, _words, constants in LIMIT_ROWS:
+            if name not in rows:
+                continue  # 行が見つからなかった。上の subTest で失敗にしてある
+            for constant, form in constants.items():
+                with self.subTest(row=name, constant=constant):
+                    text = form.format(number_text(getattr(module, constant)))
+                    self.assertIn(text, rows[name], "定数 %s の数（%s）が、SKILL.md の「%s」の行にない" % (constant, text, name))
 
     def test_result_rules(self):
         """REQ-015、REQ-017、REQ-409：「## 結果」の節に、8.4 の言葉がある。"""
@@ -268,7 +325,7 @@ class SkillTextTest(unittest.TestCase):
         self.assert_words("## 試験の進め方")
 
     def test_interactive_flow(self):
-        """REQ-751、REQ-752、REQ-753、REQ-754：「## 対話での操作」の節に、8.4 の言葉と start がある。"""
+        """REQ-751、REQ-752、REQ-753、REQ-754、REQ-102：「## 対話での操作」の節に、8.4 の言葉と start がある。"""
         body = self.assert_words("## 対話での操作")
         self.assertRegex(body, r"\bstart\b", "対話での操作も、start で実行のフォルダを作って記録する（REQ-752）")
 
@@ -291,8 +348,9 @@ class SkillTextTest(unittest.TestCase):
             self.assertEqual(found[-1][0], PROHIBITIONS, "%s の最後の節" % path.name)
 
     def test_reference_guide(self):
-        """REQ-701、REQ-702：手引きに 8.4 の言葉があり、```markdown の囲み（見本）が1つある。
+        """REQ-701、REQ-702、REQ-703：手引きに 8.4 の言葉があり、```markdown の囲み（見本）が1つある。
 
+        「## してはいけないこと」の節の言葉は、その節の中で探す。
         囲みの中身を start に渡して確かめるのは、test_hmi_vnc.py の test_procedure_format である。
         """
         text = self.read(GUIDE)
@@ -303,6 +361,9 @@ class SkillTextTest(unittest.TestCase):
         self.assertEqual(len(starts), 1, "手引きの ```markdown の囲みは、1つにします")
         rest = lines[starts[0] + 1:]
         self.assertTrue(any(re.fullmatch(r" {0,3}```\s*", line) for line in rest), "```markdown の囲みが閉じていません")
+        body = self.section(PROHIBITIONS, GUIDE)
+        missing = [word for word in GUIDE_PROHIBITION_WORDS if word not in body]
+        self.assertEqual(missing, [], "手引きの「%s」の節にない言葉（設計書の 8.4）" % PROHIBITIONS)
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ from helpers import (JAPANESE, PASSWORD, PF16, PF32, PLUGIN, SCRIPT, SKILL, VIEW
                      bell, check_output, copy_rect, decode_pixels, emu_targets, emulator, encode_pixels, events_of,
                      fb_update, frame, handshake, load_script, one_pixel, pixel_format, pointer_events, raw_rect,
                      read_log, read_png, rect_header, require_script, rfb_version, run, run_main, sha256, start_run, string_block, u8,
-                     u32, wait_event, wait_for, workdir)
+                     u32, update_requests, wait_event, wait_for, workdir)
 
 # ---- 設計書から写した値 ----
 
@@ -739,7 +739,7 @@ class AConfigTests(unittest.TestCase):
     """設定ファイル（3.3）と check（6.1）。"""
 
     def test_check_without_target(self):
-        """REQ-201、REQ-101、REQ-103：check は、作業フォルダの設定ファイルの中身を書いた順に返す。パスワードは出どころだけ。"""
+        """REQ-201、REQ-103、REQ-101：check は、作業フォルダの設定ファイルの中身を書いた順に返す。パスワードは出どころだけ。"""
         targets = {
             "a": {"host": "127.0.0.1", "port": 5901, "password": "longpass10"},
             "b": {"host": "127.0.0.1", "port": 5902, "password_env": "T_PW"},
@@ -1039,11 +1039,23 @@ class AHandshakeTests(unittest.TestCase):
             # READ_TIMEOUT を 1 にしたので、目印の言葉「10 秒」は探さない（文が定数から作られれば「1 秒」になる）
             assert_failure(self, code, result, "F22", "秒", marks=False)
             self.assertTrue(0.95 <= elapsed <= 3, elapsed)  # 下の端は 0.05 秒の幅を引いた（10.1）
+        # つなぐときの時間切れ。差し替えた CONNECT_TIMEOUT を、socket.create_connection を呼ぶときに読む（10.2）
+        connect_calls = []
+
+        def timed_out(*args, **kwargs):
+            connect_calls.append((args, kwargs))
+            raise socket.timeout("timed out")
+
         with workdir({"emu": {"host": "127.0.0.1", "port": 5900, "password": PASSWORD}}) as cwd:
-            with mock.patch("socket.create_connection", side_effect=socket.timeout("timed out")):
-                code, result, _ = main_run(cwd, "check", "--target", "emu")
+            with mock.patch("socket.create_connection", side_effect=timed_out):
+                code, result, _ = main_run(cwd, "check", "--target", "emu", patch={"CONNECT_TIMEOUT": 7})
         with self.subTest(case="つなぐときの時間切れ"):
             assert_failure(self, code, result, "F10")
+            self.assertTrue(connect_calls, "socket.create_connection が呼ばれていません")
+            for args, kwargs in connect_calls:
+                # 時間の上限は、timeout の引数（名前で渡しても、2つ目の位置で渡してもよい）
+                timeout = kwargs["timeout"] if "timeout" in kwargs else args[1] if len(args) > 1 else None
+                self.assertEqual(timeout, 7, "socket.create_connection が受け取った時間の上限：%r %r" % (args, kwargs))
         # 何も変わらない画面で待つ。READ_TIMEOUT より長く待っても、F22 にしない
         with emu_work() as (emu, cwd, run_folder):
             code, result, _ = main_run(cwd, "wait", "still", "--still", "2", "--timeout", "3", "--run", run_folder,
@@ -1638,29 +1650,101 @@ class BOperationTest(BCase):
             self.assert_failure(code, result, "out_of_range")
 
     def test_release_even_on_failure(self):
-        """REQ-405：押している途中で失敗しても、離してから切る。"""
-        calls = []
+        """REQ-405：押している途中で失敗しても、ボタンは最後に送った位置で離し、キーも離してから切る。
 
-        def broken_hold(seconds):
-            calls.append(seconds)
-            if len(calls) == 2:  # 押したあとの待ちで、思わぬ誤りを起こす
-                raise RuntimeError("テストが起こした誤り")
-            time.sleep(seconds)
+        エミュレータは、切られたときに、押したままのボタンを離して、最後に disconnect を記録する（9.2）。
+        だから、pointer と disconnect の seq の順と、state()["jog"] が stopped であることは、スクリプトが
+        離さなくても、そうなる。この2つは確かめない（10.4）。エミュレータは、ボタンを離しても pointer を記録しない。
+        キーは、切られても離さない。
+        """
+        def broken_hold(raise_at, calls):
+            """raise_at 回目の呼び出しで、思わぬ誤り（RuntimeError）を出す hold。呼んだ秒数を calls に足す。"""
+            def hold(seconds):
+                calls.append(seconds)
+                if len(calls) == raise_at:
+                    raise RuntimeError("テストが起こした誤り")
+                time.sleep(seconds)
+            return hold
 
-        with emulator(screen="jog") as emu, workdir(emu_targets(emu)) as cwd:
+        # (名前, エミュレータの始めの画面, 誤りを出す hold の回, 操作と引数)
+        cases = [
+            ("a", "jog", 2, ("longpress", 140, 140)),  # 2回目は、押したあとの待ち
+            ("b", "jog", 5, ("drag", 40, 308, 460, 308, "--seconds", 1)),  # 5回目は、押して何回か動かしたあとの待ち
+            ("c", "setting", 1, ("key", "Enter")),  # 1回目は、キーを押したあとの待ち（4.5）
+        ]
+        for name, screen, raise_at, command in cases:
+            with self.subTest(case=name), emulator(screen=screen) as emu, workdir(emu_targets(emu)) as cwd:
+                run_folder = start_run(cwd)
+                calls = []
+                code, result, _ = run_main(cwd, *command, "--run", run_folder,
+                                           patch={"hold": broken_hold(raise_at, calls)})
+                emu.wait_idle()
+                self.assert_failure(code, result, "internal_error")
+                self.assertGreaterEqual(len(calls), raise_at, "hold が %d 回呼ばれていません" % raise_at)
+                client = last_client(emu)
+                if name in ("a", "b"):
+                    pointers = events_of(emu, "pointer", client=client)
+                    disconnects = events_of(emu, "disconnect", client=client)
+                    self.assertTrue(pointers and disconnects)
+                    self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
+                    self.assertIs(disconnects[-1]["pressed_at_close"], False)
+                if name == "b":
+                    # 最後に送った位置で離す（4.5）
+                    pressed = [e for e in pointers[:-1] if e["mask"] & 1]
+                    self.assertTrue(pressed, "押した pointer がありません：%r" % pointers)
+                    self.assertEqual((pointers[-1]["x"], pointers[-1]["y"]), (pressed[-1]["x"], pressed[-1]["y"]),
+                                     "離した位置が、最後に押したまま送った位置と違います")
+                if name == "c":
+                    keys = events_of(emu, "key", client=client)
+                    self.assertTrue(keys, "key の知らせがありません")
+                    self.assertEqual((keys[-1]["keysym"], keys[-1]["down"]), (KEY_TABLE["Enter"], False),
+                                     "最後のキーの知らせが、Enter を離したものではありません")
+
+    def test_internal_error_hides_password(self):
+        """REQ-104、REQ-603：思わぬ誤り（F34）の文とトレースバックに、パスワードの文字があれば、詳しく書かない。
+
+        パスワードの所だけを *** に置き換えると、置き換えた場所から、パスワードが分かることがある（3.6）。
+        """
+        def broken_hold(error):
+            """1回目の呼び出しで error を出す hold。"""
+            def hold(seconds):
+                raise error
+            return hold
+
+        # 1つ目：設定のパスワードは operate1（既定のエミュレータのとおり）。誤りの文に、パスワードがある
+        with emulator() as emu, workdir(emu_targets(emu, password=PASSWORD)) as cwd:
             run_folder = start_run(cwd)
-            code, result, _ = run_main(cwd, "longpress", 140, 140, "--run", run_folder, patch={"hold": broken_hold})
+            code, result, stderr = run_main(cwd, "tap", 400, 300, "--run", run_folder,
+                                            patch={"hold": broken_hold(RuntimeError("x %s y" % PASSWORD))})
             emu.wait_idle()
-            self.assert_failure(code, result, "internal_error")
-            self.assertGreaterEqual(len(calls), 2, "hold が2回呼ばれていません")
-            client = last_client(emu)
-            pointers = events_of(emu, "pointer", client=client)
-            disconnects = events_of(emu, "disconnect", client=client)
-            self.assertTrue(pointers and disconnects)
-            self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
-            self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
-            self.assertIs(disconnects[-1]["pressed_at_close"], False)
-            self.assertEqual(emu.state()["jog"], "stopped")
+            log_text = (cwd / run_folder / "log.jsonl").read_text(encoding="utf-8")
+        with self.subTest(case="誤りの文にパスワード"):
+            self.assert_failure(code, result, "internal_error", "RuntimeError", "詳しくは書きません")
+            self.assertNotIn(PASSWORD, stdout_text(result))
+            self.assertNotIn(PASSWORD, json.dumps(result, ensure_ascii=False))
+            self.assertNotIn(PASSWORD, stderr)
+            self.assertNotIn(PASSWORD, log_text)
+            self.assertIn("RuntimeError", stderr)
+            self.assertIn("詳しくは書きません", stderr)
+            # パスワードの所だけを *** に置き換えた文も、書かない（3.6。型の名前と「…」だけを書く）
+            self.assertNotIn("***", result["message"])
+            self.assertNotIn("***", stderr)
+            self.assertNotIn("***", log_text)
+
+        # 2つ目：認証なしのエミュレータ（パスワードは使われない）。設定のパスワードは line。
+        # Python のトレースバックには、どの行にも line があるので、パスワードの文字を含む（3.6）
+        with emulator(auth=False) as emu, workdir(emu_targets(emu, password="line")) as cwd:
+            run_folder = start_run(cwd)
+            code, result, stderr = run_main(cwd, "tap", 400, 300, "--run", run_folder,
+                                            patch={"hold": broken_hold(RuntimeError("boom"))})
+            emu.wait_idle()
+        with self.subTest(case="トレースバックにパスワードの文字"):
+            self.assert_failure(code, result, "internal_error", "RuntimeError", "詳しくは書きません")
+            self.assertNotIn("line", stderr)
+            self.assertNotIn("***", stderr)
+            # 型の名前と「…」だけを書く（3.6）
+            self.assertIn("RuntimeError", stderr)
+            self.assertIn("詳しくは書きません", stderr)
 
     def test_release_when_stopped_from_outside(self):
         """REQ-405：長押しの途中で外から止められても（SIGTERM、SIGINT、SIGHUP。Windows では CTRL_BREAK）、離してから切り、F35 を返す。"""
@@ -1726,14 +1810,13 @@ class BOperationTest(BCase):
                     self.assertEqual(stderr, "", "外から止められたときは、標準エラー出力に何も書かない（3.6）")
                     self.assertEqual(read_log(cwd, run_folder)[-1]["error"], "interrupted")
                 with self.subTest(check="離してから切る"):
+                    # seq の順と state()["jog"] は、test_release_even_on_failure と同じ理由で、確かめない（10.4）
                     client = last_client(emu)
                     pointers = events_of(emu, "pointer", client=client)
                     disconnects = events_of(emu, "disconnect", client=client)
                     self.assertTrue(pointers and disconnects)
                     self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
-                    self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
                     self.assertIs(disconnects[-1]["pressed_at_close"], False)
-                    self.assertEqual(emu.state()["jog"], "stopped")
 
     def test_stop_message_says_what_was_done(self):
         """REQ-017、REQ-405：F35 の文は、押したかどうかで変わる。main() は、終わるときに、止める知らせの扱いを戻す。"""
@@ -1807,12 +1890,10 @@ class BOperationTest(BCase):
                     self.fail(escaped)
                 self.assertGreaterEqual(calls, 2, "hold が2回呼ばれていません")
                 self.assert_failure(code, result, "interrupted", "離してから切りました")
-                client = last_client(emu)
-                pointers = events_of(emu, "pointer", client=client)
-                disconnects = events_of(emu, "disconnect", client=client)
-                self.assertTrue(pointers and disconnects)
+                # その接続の pointer の最後が mask 0。seq の順は、確かめない（test_release_even_on_failure と同じ理由。10.4）
+                pointers = events_of(emu, "pointer", client=last_client(emu))
+                self.assertTrue(pointers)
                 self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
-                self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
             assert_restored("b", before, after)
 
     def test_type_ascii_only(self):
@@ -1877,16 +1958,38 @@ class BOperationTest(BCase):
             self.assertIs(result["settled"], True)
             self.assertTrue(Path(result["images"]["original"]).is_file())
 
-        # 反応の遅い HMI でも、変わったあとの画面を撮る
-        with emulator(delay=0.5) as emu, workdir(emu_targets(emu)) as cwd:
+        # 反応の遅い HMI（離してから 0.8 秒で変わる）でも、変わったあとの画面を撮る。
+        # 変わった時刻から SETTLE_STILL（0.5 秒）待ってから切る。touch は離したときに記録される（9.6）ので、
+        # disconnect との差は 0.8 + 0.5 秒ほど。下の端は 0.05 秒の幅を引いた（10.1）
+        with emulator(delay=0.8) as emu, workdir(emu_targets(emu)) as cwd:
             run_folder = start_run(cwd)
             code, result, _ = call(cwd, "tap", 150, 130, "--run", run_folder, emu=emu)
-            self.assert_ok(code, result)
-            self.assertEqual(emu.state()["screen"], "pump")
-            self.assertIs(result["changed"], True)
-            self.assertEqual(result["screen"]["id"], sha256(emu.rgb()))
-            _, _, rgb = read_png(result["images"]["original"])
-            self.assertTrue(rgb == emu.rgb(), "撮った画面が、ポンプの画面ではありません")
+            with self.subTest(case="反応の遅い HMI"):
+                self.assert_ok(code, result)
+                self.assertEqual(emu.state()["screen"], "pump")  # emu.rgb() がポンプの画面であること
+                self.assertEqual(result["screen"]["id"], sha256(emu.rgb()), "撮った画面が、ポンプの画面ではありません")
+                self.assertIs(result["changed"], True)
+                self.assertIs(result["settled"], True)
+                client = last_client(emu)
+                touches = events_of(emu, "touch", client=client)
+                disconnects = events_of(emu, "disconnect", client=client)
+                self.assertTrue(touches and disconnects)
+                gap = disconnects[-1]["t"] - touches[-1]["t"]
+                self.assertTrue(1.25 <= gap <= 2.5, "disconnect と touch の時刻の差 %.3f 秒が 1.25〜2.5 の外です" % gap)
+
+        # 時計が 1 秒ごとに変わるので、1.5 秒変わらないことがない。SETTLE_MAX の 3 秒で、落ち着かないまま撮る。
+        # 失敗ではない（4.6）
+        with emulator(clock=True) as emu, workdir(emu_targets(emu)) as cwd:
+            run_folder = start_run(cwd)
+            code, result, _ = run_main(cwd, "tap", 400, 300, "--run", run_folder,
+                                       patch={"SETTLE_STILL": 1.5, "SETTLE_MAX": 3})
+            emu.wait_idle()
+            with self.subTest(case="落ち着かない画面"):
+                self.assertEqual(code, 0, result)
+                self.assertIs(result["ok"], True, result)
+                self.assertIs(result["settled"], False, result)
+                self.assertIn("落ち着きませんでした", result["message"])
+                self.assertIn("3 秒", result["message"])
 
     def test_unchanged_screen_has_reasons(self):
         """REQ-409：操作の前後で画面が変わらなかったときは、そのことと、考えられる理由を返す。"""
@@ -2049,6 +2152,34 @@ class BWaitTest(BCase):
             self.assertTrue(line["images"], "操作の記録の行に、画像がありません")
             for name in line["images"]:
                 self.assertTrue((cwd / run_folder / name).is_file(), name)
+
+    def test_request_pace(self):
+        """REQ-801、REQ-501：変わらない画面にすぐ答える HMI にも、変わった所を求める要求を、休みなく送り続けない。
+
+        画素の変わらない答えのあとは、前の要求から REQUEST_GAP（0.05 秒）たつまで、次の要求を送らない（4.6、4.7）。
+        1 秒待てば、要求は 20 ほどになる。
+        偽のサーバーは、変わった所を求める要求に 40 回まで、すぐに答える。
+        間を空けないスクリプトは、40 回の答えを受けて、41 の要求を送る。
+        """
+        width, height = 8, 8
+        rgb = pattern(width, height)
+        answers = [
+            # (名前, 変わった所を求める要求への答え)
+            ("a", fb_update()),  # 四角形が 0 の FramebufferUpdate
+            ("b", fb_update(raw_rect(0, 0, 1, 1, encode_pixels(rgb[:3])))),  # 前と同じ画素の、1×1 の Raw の四角形
+        ]
+        for name, answer in answers:
+            # 最初の画面の要求に画面全体を送り、そのあとの要求には、来るたびにすぐ答える
+            steps = handshake(version="3.8", security=1, width=width, height=height) + [
+                ("until", 3), ("send", frame(width, height, rgb))] + [("until", 3), ("send", answer)] * 40
+            with self.subTest(case=name), FakeServer(steps) as fake, workdir(emu_targets(fake, password=None)) as cwd:
+                run_folder = start_run(cwd)
+                code, result, _ = call(cwd, "wait", "change", "--timeout", 1, "--run", run_folder)
+                fake.wait(5)
+                self.assert_failure(code, result, "wait_timeout")
+                incremental = [r for r in update_requests(fake.messages) if r[0] == 1]
+                self.assertLessEqual(len(incremental), 30,
+                                     "変わった所を求める要求を、1 秒に %d 送りました" % len(incremental))
 
 
 # ---- 記録（REQ-601〜REQ-604） ----

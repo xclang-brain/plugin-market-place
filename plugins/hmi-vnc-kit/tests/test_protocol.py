@@ -12,6 +12,7 @@
 """
 import json
 import time
+import unicodedata
 import unittest
 
 from helpers import (JAPANESE, SCRIPT, FakeServer, bell, colour_map_entries, copy_rect, emu_targets, fb_update,
@@ -29,7 +30,10 @@ FAILURES = {
 NAME_MAX = 4096  # 名前、理由の文の長さ（バイト）
 RECTS_MAX = 10000  # 1つの FramebufferUpdate の四角形の数
 CUT_TEXT_MAX = 1048576  # ServerCutText の長さ（バイト）
+COLOUR_MAP_MAX = 65536  # SetColourMapEntries の、最初の番号 + 色の数の上限
+AREA_TIMES = 4  # 1つの FramebufferUpdate の四角形の面積の合計の上限は、画面の面積のこの倍
 NAME_CHARS = 100  # 名前を切る長さ（文字。REQ-803）
+REASON_CHARS = 200  # 理由の文を切る長さ（文字。REQ-803）
 
 LIMIT_SECONDS = 2.0  # test_limits：上限を超えたら、これより早く終わる（10.4）
 WIDTH, HEIGHT = 800, 480  # 偽のサーバーの画面の大きさ（handshake の既定）
@@ -96,17 +100,27 @@ def has_control(text):
     return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in text)
 
 
+def category_c(text):
+    """Unicode の分類が「C」で始まる文字（制御文字、書式の文字など。4.2）の並び。"""
+    return [ch for ch in text if unicodedata.category(ch).startswith("C")]
+
+
 # ---- テスト ----
 
 class ProtocolTests(unittest.TestCase):
     """HMI から受け取るデータの扱い（13章、設計書の 4.2）。"""
 
     def test_limits(self):
-        """REQ-801：HMI が送る長さや数が上限を超えたら、残りを読まずに切り、F20 を返す。"""
+        """REQ-801：HMI が送る長さや数や面積が上限を超えたら、残りを読まずに切り、F20 を返す。"""
         require_script()
         before_init = handshake()[:-1]  # ServerInit を送る前まで（ClientInit を受けるところまで）
         reason_steps = [("send", rfb_version(3, 8)), ("recv", 12),
                         ("send", u8(0) + u32(10000) + b"busy")]  # 3.8、方式の数 0、理由の文の長さ 10,000
+        # SetColourMapEntries：最初の番号 65,535、色の数 2。頭（6 バイト）だけを送り、色の中身は送らない
+        colour_map_head = b"\x01\x00" + u16(65535) + u16(2)
+        # 1920×1080 の画面で、画面全体の CopyRect（元 (0, 0)、先 (0, 0)）を 10,000。16 バイトで、画面全体を写させる
+        big_w, big_h, copies = 1920, 1080, 10000
+        whole_copies = fb_update(*[copy_rect(0, 0, big_w, big_h, 0, 0)] * copies)
         cases = [
             # (名前, 偽のサーバーの手順)
             ("幅 0", handshake(width=0)),
@@ -119,6 +133,10 @@ class ProtocolTests(unittest.TestCase):
             ("理由の文の長さ 10,000", reason_steps),
             ("CopyRect の元が画面の外", handshake() + [("until", 3),
                                              ("send", fb_update(copy_rect(0, 0, 10, 10, 795, 0)))]),
+            ("SetColourMapEntries の最初の番号 65,535、色の数 2", handshake() + [("until", 3),
+                                                                     ("send", colour_map_head)]),
+            ("画面全体の CopyRect を 10,000", handshake(width=big_w, height=big_h) + [("until", 3),
+                                                                              ("send", whole_copies)]),
         ]
         # 送る値が、本当に 4.2 の上限を超えていることを確かめておく
         self.assertGreater(5000, NAME_MAX)
@@ -127,6 +145,10 @@ class ProtocolTests(unittest.TestCase):
         self.assertGreater(2 * 1024 * 1024, CUT_TEXT_MAX)
         self.assertGreater(790 + 20, WIDTH)
         self.assertGreater(795 + 10, WIDTH)
+        self.assertGreater(65535 + 2, COLOUR_MAP_MAX)
+        # 四角形の数は上限の中で、面積の合計だけが上限を超える
+        self.assertLessEqual(copies, RECTS_MAX)
+        self.assertGreater(copies * big_w * big_h, AREA_TIMES * big_w * big_h)
         for name, steps in cases:
             with self.subTest(case=name):
                 code, result, seconds, *_ = screenshot_with(steps)
@@ -142,22 +164,41 @@ class ProtocolTests(unittest.TestCase):
         assert_failure(self, code, result, "F21", "7")
 
     def test_server_text_is_cleaned(self):
-        """REQ-803：HMI の名前と、接続を断った理由の文は、制御文字を除き、長さを切って返す。"""
+        """REQ-803：HMI の名前と、接続を断った理由の文は、制御文字と書式の文字（Unicode の分類が C）を除き、長さを切って返す。"""
         require_script()
-        name = "HMI\x1b[31m\x07名前" + "A" * 300
-        steps = handshake(name=name.encode("utf-8")) + [("until", 3), ("send", one_pixel())]
-        code, result = check_with(steps)
-        self.assertEqual(code, 0, result)
-        self.assertIs(result.get("ok"), True, result)
-        got = result["hmi"]["name"]
-        self.assertFalse(has_control(got), got)
-        self.assertTrue(got.startswith("HMI[31m名前"), got)
-        self.assertEqual(len(got), NAME_CHARS, got)
 
-        steps = [("send", rfb_version(3, 8)), ("recv", 12), ("send", u8(0) + string_block("busy\r\nnow")), ("close",)]
-        code, result = check_with(steps)
-        assert_failure(self, code, result, "F13")
-        self.assertEqual(result.get("reason"), "busynow", result)
+        def name_of(name):
+            steps = handshake(name=name.encode("utf-8")) + [("until", 3), ("send", one_pixel())]
+            code, result = check_with(steps)
+            self.assertEqual(code, 0, result)
+            self.assertIs(result.get("ok"), True, result)
+            got = result["hmi"]["name"]
+            self.assertEqual(category_c(got), [], "名前に、分類が C の文字が残っています：%r" % got)
+            return got
+
+        def reason_of(reason):
+            steps = [("send", rfb_version(3, 8)), ("recv", 12), ("send", u8(0) + string_block(reason)), ("close",)]
+            code, result = check_with(steps)
+            assert_failure(self, code, result, "F13")
+            got = result.get("reason", "")
+            self.assertEqual(category_c(got), [], "理由の文に、分類が C の文字が残っています：%r" % got)
+            return got
+
+        with self.subTest(case="名前の制御文字と長さ"):
+            got = name_of("HMI\x1b[31m\x07名前" + "A" * 300)
+            self.assertFalse(has_control(got), got)
+            self.assertTrue(got.startswith("HMI[31m名前"), got)
+            self.assertEqual(len(got), NAME_CHARS, got)
+        with self.subTest(case="理由の文の改行"):
+            self.assertEqual(reason_of("busy\r\nnow"), "busynow")
+        # U+202E（右から左への上書き）と U+200B（幅のない空白）は、分類が Cf（書式の文字）である
+        self.assertEqual([unicodedata.category(ch) for ch in "\u202e\u200b"], ["Cf", "Cf"])
+        with self.subTest(case="名前の書式の文字"):
+            self.assertEqual(name_of("HMI\u202e\u200b名前"), "HMI名前")
+        with self.subTest(case="理由の文の書式の文字と長さ"):
+            got = reason_of("\u202e" + "B" * 300)
+            self.assertEqual(len(got), REASON_CHARS, got)
+            self.assertEqual(set(got), {"B"}, got)
 
     def test_cut_text_and_bell_are_ignored(self):
         """REQ-804：クリップボードの文字、Bell、カラーマップは読み捨て、画面を撮る。クリップボードの文字は、どこにも出さない。"""
