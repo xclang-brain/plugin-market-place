@@ -15,6 +15,8 @@ VNC サーバーなどを動かして確かめた結果は、[実測の記録](m
 
 仕様書を読んでも決められなかったことは、13章にまとめた。2026-12-11 に、利用者に確かめた（尋ねずに、進め方を知らせた行もある）。答えは、13章にある。
 
+実装したあとで、実装とレビューで見つかった細かいことを決めた（2026-12-11）。決めたことは、それぞれの節に書き足した。外から止められたときの扱い（3.9、F35）は、このときに足した。
+
 ## 1. 全体の構成
 
 ```text
@@ -118,7 +120,7 @@ uv run --no-project --no-config "<このスキルのフォルダ>/scripts/hmi_vn
 | `uv run --no-project --no-config` で動かす | REQ-014。wireshark-analysis-kit で確かめた形である（[wireshark-analysis-kit の実測の記録](../../../wireshark-analysis-kit/docs/design/measurements.md)の M12）。uv は、スキルのフォルダにも作業フォルダにも、何も作らない。作業フォルダの `.python-version` や `pyproject.toml` に左右されない。1回の起動は、`python3` で直接動かすより 30 ms ほど遅いだけである（M1.2） |
 | 作業フォルダは、CLI を起動したフォルダ（スクリプトから見た、今いるフォルダ）とする | 仕様書の 2章の用語。設定ファイルと実行のフォルダは、ここから探す |
 | Python の版は決めない | 仕様書が決めていない。確かめるのは、CI の Python（その時点の最新の安定版）と、この設計の実測をした 3.13 である |
-| Python の標準ライブラリだけを使う | REQ-014。使うのは、argparse、datetime、errno、hashlib、json、math、os、re、socket、struct、sys、threading、time、traceback、unicodedata、zlib |
+| Python の標準ライブラリだけを使う | REQ-014。使うのは、argparse、datetime、errno、hashlib、json、math、os、re、signal、socket、struct、sys、threading、time、traceback、unicodedata、zlib。signal は、外から止められたときに使う（3.9） |
 
 ### 3.2 操作と引数
 
@@ -144,7 +146,7 @@ report     --run 実行
 | `--target 名前` | check、start | 文字列 | check ではなし。start では必ず書く | 設定ファイルの接続先の名前。ないときは F5 |
 | `--name 名前` | start | 文字列 | なし（必ず書く） | 実行のフォルダの名前に付ける。英数字と `-`、`_` だけで、1〜40 文字 |
 | `--procedure ファイル` | start | 文字列（ファイルの場所） | なし | 試験手順書。1 MiB まで。形は 7.3。読めない、形が違うときは F8 |
-| `--run 実行` | start と check のほか全部 | 文字列 | なし（必ず書く） | start が返した `run` の値。作業フォルダの `hmi-vnc-runs/` の直下のフォルダで、`log.jsonl` があること。違えば F7 |
+| `--run 実行` | start と check のほか全部 | 文字列 | なし（必ず書く） | start が返した `run` の値。作業フォルダの `hmi-vnc-runs/` の直下のフォルダで、`log.jsonl` があること。違えば F7。絶対の場所も受け付ける。シンボリックリンクと `..` をたどった先が、`hmi-vnc-runs/` の直下でなければ F7。結果の `run` は、いつも `hmi-vnc-runs/<名前>` の形で返す |
 | `--step 行` | screenshot、tap、longpress、drag、type、key、wait、zoom、color | 文字列 | なし | 試験手順書の No の値（REQ-410）。英数字と `-`、`.` だけで、1〜16 文字 |
 | `X Y`、`X1 Y1 X2 Y2` | tap、longpress、drag、color | 整数 | なし（必ず書く） | AI に見せた画像の座標（5.2）。画面の外は F24 |
 | `幅 高さ` | zoom（必ず書く）、color（書けば範囲） | 整数 | — | 1 以上。範囲が画面からはみ出せば F24 |
@@ -168,10 +170,11 @@ report     --run 実行
 | `/` で始まる文字は、type で入れず、画面のキーボードをタップして入れるよう、SKILL.md に書く。スクリプトでは断らない | Windows の Claude Code は、コマンドを Git Bash で動かす。Git Bash は、`/` で始まる引数を、`C:/Program Files/Git/…` に書き換える（wireshark-analysis-kit の実測の記録の M19）。`--text=/5` も同じである。書き換えられた文字は、スクリプトには、ふつうの文字に見える。前に `MSYS_NO_PATHCONV=1` を付ける方法は、コマンドの前に何も付けない決まり（8.1）と合わない |
 | zoom と color は、`--image` で、前に撮った画面も選べる | AI は、全部の行を終えてから、各行の画像を見直して「見たこと」を書く（13章の4番）。そのときに、前の行の画面を拡大し、色を調べるためである |
 | 上限を超えた値は、丸めずに、失敗にする | 丸めると、AI が頼んだ値と、送った値が食い違う |
-| 秒の数は、`inf` と `nan` を受け付けない | Python の `float` は、これを数として読む |
+| 秒の数は、`inf` と `nan` を受け付けない（F1）。整数は、半角の数字（と、前の `-`）だけを受け付ける | Python の `float` は、`inf` と `nan` を数として読む。`int` は、全角の数字も読む |
+| wait で、その待ち方で使わない引数は、F1 にする（`time` の `--timeout`、`--still`、`--region`。`change` と `still` の `--seconds`。`change` の `--still`） | 書いた引数が、黙って無視されないようにする（F1 の「その操作で使えない引数」） |
 | 引数の名前を途中まで書いた形を受け付けない（`allow_abbrev=False`）。`--help` を持たない | 標準出力には、JSON 1つだけを返す（REQ-015）。wireshark-analysis-kit と同じ |
 | パスワードの引数と、ホストやポートの引数を持たない | パスワードを引数に出さない（憲章 第32条1項）。設定ファイルに書いた接続先にだけつなぐ（REQ-102） |
-| 確かめる順は、引数の形（F1）、値の範囲（F2、F25、F26）、実行のフォルダ（F7。ここで記録から接続先を読む）、設定ファイル（F3〜F6。つなぐ操作だけ）、操作ごとのファイル（F8、F29、F30）、つなぐ（F9 から後ろ）とする。start は、実行のフォルダの代わりに、設定ファイル（F3〜F5）と試験手順書（F8）を確かめてから、フォルダを作る。check は、設定ファイルを確かめてから、つなぐ | つなぐ前に分かる誤りは、つなぐ前に返す。接続先の名前は、実行のフォルダの記録にあるので、設定ファイルは、そのあとで確かめる。zoom、color、report は、つながないので、設定ファイルを読まない。座標が画面の外か（F24）だけは、画面の大きさを知るために、つないでから確かめる。このときも、入力は送らない（REQ-402） |
+| 確かめる順は、引数の形（F1）、値の範囲（F2、F25、F26）、実行のフォルダ（F7。ここで記録から接続先を読む）、設定ファイル（F3〜F6。つなぐ操作だけ）、操作ごとのファイル（F8、F29、F30）、つなぐ（F9 から後ろ）とする。start は、実行のフォルダの代わりに、設定ファイル（F3〜F5）と試験手順書（F8）を確かめてから、フォルダを作る。check は、設定ファイルを確かめてから、つなぐ | つなぐ前に分かる誤りは、つなぐ前に返す。接続先の名前は、実行のフォルダの記録にあるので、設定ファイルは、そのあとで確かめる。zoom、color、report は、つながないので、設定ファイルを読まない。座標が画面の外か（F24）だけは、画面の大きさを知るために、つないでから確かめる。このときも、入力は送らない（REQ-402）。F24 は、ServerInit を読んだ直後に確かめる。そのあとの SetPixelFormat、SetEncodings、画面の要求も送らない |
 
 ### 3.3 設定ファイル
 
@@ -199,7 +202,8 @@ report     --run 実行
 
 - `password` と `password_env` は、どちらか1つだけを書く。どちらもないときは、認証なしの接続先である（REQ-103）。
 - 知らない項目があれば、誤りにする（F4）。書き間違い（`prot` など）が、黙って既定の値になるのを防ぐ。
-- `password_env` の環境変数がない、または空のときは、つなぐ前に F6 にする。環境変数は、操作のたびに読む。
+- 同じオブジェクトの中に、同じ項目を2回書いたときも、F4 にし、`message` にその項目を書く。JSON の読み方では、後ろの値が黙って勝つ。知らない項目と同じく、書き間違いを黙って通さないためである。
+- `password_env` の環境変数がない、空、または `password` と同じ決まり（1〜64 文字の ASCII の表示できる文字）に合わないときは、つなぐ前に F6 にする。`message` には、接続先と環境変数の名前と決まりを書く。値と、その長さは書かない。環境変数は、操作のたびに読む。
 - 誤りのとき、`message` に、場所（JSON の誤りなら、行と列。項目の誤りなら、`targets.pump-hmi.port` のような場所）と、どう直すかを書く（REQ-106）。
 
 | 決めたこと | 理由 |
@@ -234,7 +238,8 @@ REQ-016 の3つの区別である。どの失敗がどれかは、3.8 の表に�
 ### 3.6 標準エラー出力
 
 - ふだんは、何も書かない。
-- スクリプトの中で思わぬ誤り（F34）が起きたときだけ、Python の誤りの記録（トレースバック）の最後の 2,000 文字を書く。
+- スクリプトの中で思わぬ誤り（F34）が起きたときだけ、Python の誤りの記録（トレースバック）の最後の 2,000 文字を書く。パスワードが入っていれば、`***` に置き換える。
+- 外から止められたとき（F35。3.9）は、何も書かない。
 
 ### 3.7 時間の上限
 
@@ -267,15 +272,15 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 | F1 | `bad_arguments` | 引数の書き方が違う（操作がない、知らない操作、知らない引数、その操作で使えない引数、必ず書く引数や値がない、整数や数でない） | 2 | — | `使い方` |
 | F2 | `out_of_range` | 値が範囲の外（3.2 の表） | 2 | — | `範囲` |
 | F3 | `config_missing` | 設定ファイルがない | 2 | — | `.hmi-vnc/config.json`、`README` |
-| F4 | `config_invalid` | 設定ファイルの書き方が違う（JSON の誤り、知らない項目、型や範囲の誤り、`password` と `password_env` の両方） | 2 | — | `.hmi-vnc/config.json` と、誤りの場所（`行` か、項目の名前） |
+| F4 | `config_invalid` | 設定ファイルの書き方が違う（JSON の誤り、知らない項目、同じ項目を2回、型や範囲の誤り、`password` と `password_env` の両方） | 2 | — | `.hmi-vnc/config.json` と、誤りの場所（`行` か、項目の名前） |
 | F5 | `unknown_target` | 指定した名前の接続先がない | 2 | — | `接続先` と、設定ファイルにある名前の全部 |
-| F6 | `password_env_missing` | `password_env` の環境変数がない、または空 | 2 | — | `環境変数` と、その名前 |
+| F6 | `password_env_missing` | `password_env` の環境変数がない、空、またはパスワードの決まり（3.3）に合わない | 2 | — | `環境変数` と、その名前 |
 | F7 | `bad_run` | 実行のフォルダがない、`hmi-vnc-runs/` の直下でない、`log.jsonl` がない | 2 | — | `start` |
 | F8 | `bad_procedure` | 試験手順書を読めない、形が違う（7.3） | 2 | — | `試験手順書` と、何が違うか |
 | F9 | `connect_refused` | つなぐことを断られた（ECONNREFUSED） | 2 | — | `ポート`、`VNC サーバーの機能` |
 | F10 | `connect_failed` | 10 秒でつながらない。名前解決できない。そのほかの、つなぐときの誤り | 2 | — | `IP アドレス`、`ネットワーク` |
 | F11 | `network_blocked` | ネットワークに出られない（ENETUNREACH、EHOSTUNREACH、EACCES、EPERM と、Windows の同じ意味の番号） | 2 | — | `サンドボックス` |
-| F12 | `not_vnc` | 最初の 12 バイトが、VNC の版の文字列でない | 2 | — | `ポート` |
+| F12 | `not_vnc` | 最初の 12 バイトが、VNC の版の文字列でない（12 バイトより前に切れたときも。1 バイトも来ずに切れたときは F14） | 2 | — | `ポート` |
 | F13 | `refused` | HMI が、理由の文を付けて接続を断った（認証の方式の数が 0。3.3 では方式が 0） | 2 | `reason` | `接続を断りました`、`理由` |
 | F14 | `closed` | 最初の画面を受け取り終える前に、HMI が接続を切った（理由の知らせはない） | 2 | — | `ほかの VNC ビューアー` |
 | F15 | `unsupported_security` | 対応する認証の方式（1 と 2）がない | 2 | `offered` | `対応していません` と、HMI が出した方式の番号 |
@@ -298,6 +303,7 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 | F32 | `connection_lost` | 最初の画面を受け取ったあと、操作の途中で接続が切れた | 1 | — | `切れました` |
 | F33 | `write_failed` | 実行のフォルダに書けない | 1 | — | `書けませんでした` |
 | F34 | `internal_error` | スクリプトの中の思わぬ誤り | 1 | — | `標準エラー出力` |
+| F35 | `interrupted` | 呼び出しが、外から止められた（3.9） | 1 | — | `止められました` |
 
 `message` の例は、次のとおり。文は、あとで読みやすく直してよい。目印の言葉は、消さない。
 
@@ -337,6 +343,7 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 | F32 | 操作の途中で、HMI との接続が切れました。画面を撮り直して、HMI の状態を確かめてください。 |
 | F33 | 実行のフォルダに書けませんでした（[Errno 28] No space left on device）。 |
 | F34 | スクリプトの中で、思わぬ誤りが起きました（RuntimeError: …）。標準エラー出力を見てください。 |
+| F35 | 呼び出しが、途中で止められました（SIGTERM）。押していたボタンとキーは、離してから切りました。screenshot で、HMI の画面を確かめてください。 |
 
 失敗の結果の例（F17）：
 
@@ -347,6 +354,22 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 - `reason`（F13、F17）は、HMI が送った文である。4.2 の決まりで、長さを切り、制御文字を除いてから入れる（REQ-803）。
 - 操作の記録に行を足したときは、どの失敗の結果にも、`message` のあとに `seq` が入る（表の「項目」の列には書いていない）。引数だけで分かる誤りと、実行のフォルダの誤りのときは、記録しないので、`seq` はない（7.2）。
 - HMI が接続を切ったことは、受け取りが空になること（EOF）と、送るときと受けるときの `ConnectionResetError`、`ConnectionAbortedError`、`BrokenPipeError` で知る。最初の画面を受け取り終える前なら F14、後なら F32 にする。相手の切り方と OS によっては、空の受け取りでなく、これらの誤りになるからである。
+
+### 3.9 外から止められたとき
+
+呼び出しは、終わる前に、外から止められることがある。利用者が Ctrl+C を押したとき（SIGINT。Windows でも同じ）、CLI がコマンドを止めたとき（Linux と macOS の SIGTERM）、端末を閉じたとき（SIGHUP）、Windows で CTRL_BREAK を受けたとき（SIGBREAK）である。
+
+- `main()` の始めに、SIGTERM、SIGHUP、SIGBREAK のうち、その OS にあるものに、Ctrl+C と同じ扱い（`KeyboardInterrupt` を出す）をする関数を付ける（`signal.signal`）。Ctrl+C は、Python がはじめから `KeyboardInterrupt` にする。
+- 止められたら、押しているボタンとキーを離してから切る（4.5 の `finally`）。そのあと、F35 の記録の行と結果を書く（3.7 のロックの中）。終了コードは 1 である。
+- 後始末を始めたら、2回目の知らせは無視する（後始末の途中で止まらないため）。
+- `main()` は、終わるときに、付ける前の扱いに戻す。テストは、同じプロセスで `main()` を呼ぶからである（10.2）。メインのスレッドでないときは、付けない（`signal.signal` は、メインのスレッドでしか使えない）。
+- 防げないもの：SIGKILL と、Windows のタスクの強制終了（TerminateProcess）。このときは、押したまま残ることがある（M7.1）。README の「知っておくこと」に書く。
+
+| 決めたこと | 理由 |
+| --- | --- |
+| 止められたときも、離してから切る | REQ-405。長押しは 30 秒まで、ドラッグは 10 秒まで、押したままになる。寸動（ジョグ）のボタンを押したまま残すと、機械が動き続ける |
+| F34 と分けて、F35 にする | F34 は、スクリプトの誤りである。止められたのは、利用者か CLI の都合で、スクリプトの誤りではない。記録を読む人が、見分けられるようにする |
+| `uv run` を通しても、知らせはスクリプトに届く | uv は、SIGTERM、SIGINT、SIGHUP を、子のプロセスに渡した（M19） |
 
 ## 4. VNC の話し方
 
@@ -382,7 +405,7 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 | SetPixelFormat | 画素の形式がトゥルーカラーでない（カラーマップを使う）ときだけ送る。中身は、32 ビット、深さ 24、リトルエンディアン、トゥルーカラー、最大値 255/255/255、シフト量 16/8/0 | トゥルーカラーの 8、16、32 ビットは、送らずに、スクリプトが直す（4.3） | 16 ビットのまま受け取れば、データは半分で済む（M2.2）。カラーマップは、SetColourMapEntries を読んで引くより、32 ビットを求めるほうが単純である。x11vnc は従った（M2.3） |
 | SetEncodings | `[1, 0]`（CopyRect と Raw）を送る | DesktopSize（-223）、LastRect（-224）、Cursor（-239）は出さない | REQ-306。LastRect を出さなければ、Xvnc は四角形の数を正しく書き、分け方も単純である（M4）。呼び出しは短いので、途中で画面の大きさが変わることは考えない。Cursor を出しても、カーソルは消えないことがある（M6） |
 | 画面 | 4.4 | — | — |
-| 切る | 入力を押したままなら、離してから（4.5）、ソケットを閉じる | どの操作も、終わったら必ず切る | REQ-019 |
+| 切る | 入力を押したままなら、離してから（4.5）、ソケットを閉じる。閉じる前に、送る側を閉じ（`shutdown(SHUT_WR)`）、HMI が切るまで、0.5 秒まで受け取って捨てる。4.2 の上限を超えたときと、F18〜F21 のときは、受け取らずに閉じる。ただし、その直前に離す知らせを送ったときは、0.5 秒まで待つ | どの操作も、終わったら必ず切る | REQ-019。読んでいないデータを残して閉じると、OS が接続を強く断ち（TCP の RST）、直前に送った離す知らせが、HMI に届かないことがある。ふつうは、HMI が数ミリ秒で切るので、待つのはその間だけである |
 
 check は、ServerInit のあとに、ほかの操作と同じく SetPixelFormat（カラーマップのときだけ）と SetEncodings を送り、1×1（左上の1画素）の全部を求める要求を1つ送り、その答えを待ってから切る。ServerInit の直後に切る HMI（M3.3）を、check で見つけるためである。この画素は、保存しない。
 
@@ -465,7 +488,7 @@ ServerInit の画素の形式（M2.1）を、そのまま読む。
 
 ### 4.6 操作のあと、画面が落ち着くのを待つ
 
-入力を送り終えたら（離したら）、画面全体の、変わった所を求める要求を送る。FramebufferUpdate を1つ読み終えるたびに、その四角形を画面のバッファに書き、次の要求を1つ送る。出しておく要求は、いつも1つだけである。四角形の画素が、バッファの画素と1つでも違えば、「変わった時刻」を、届いた時刻にする。HMI が何も送らない間は、画面が変わっていない（3.7）。
+入力を送り終えたら（離したら）、画面全体の、変わった所を求める要求を送る。FramebufferUpdate を1つ読み終えるたびに、その四角形を画面のバッファに書き、次の要求を1つ送る。出しておく要求は、いつも1つだけである。四角形の画素が、バッファの画素と1つでも違えば、「変わった時刻」を、届いた時刻にする。HMI が何も送らない間は、画面が変わっていない（3.7）。落ち着き待ちと待つ操作（4.7）で比べるのは、HMI の形式のままの画素のバイトである。結果の `changed` と `changed_box` は、RGB に直してから比べる。32 ビットの画素の、色に使わないビットだけを変える HMI では、落ち着き待ちが長くなりうる（エミュレータと Xvnc は、そのビットに 0 を送る）。
 
 | 定数 | 値 | 意味 |
 | --- | --- | --- |
@@ -779,6 +802,8 @@ AI に見せた画像の座標を (x, y)、HMI の座標を (X, Y) とする。
 
 書かなかった引数は、その操作で使う値なら、既定の値を入れる（zoom の `factor` の 2、longpress の `seconds` の 2 など）。その操作で使わない値（wait では、その待ち方で使わない値）は、`null` である。
 
+zoom、color、start、report は、画面を受け取らないので、`before`、`after`、`size`、`ai_size` を `null` にする。報告の画面の大きさは、画面を受け取った最後の行から取る。F31 と F33 では、画面は受け取ったので、`after`、`size`、`ai_size` を書く。`images` には、書けたファイルだけを入れる。入力の操作と待つ操作が、最初の画面のあとで失敗したとき（F28、F32、F34、F35）も、`before` を書く。
+
 パスワードは、どの項目にも入れない。
 
 ### 7.3 試験手順書の形
@@ -807,10 +832,10 @@ HMI の画面 1.4.2、PLC のプログラム 3.0.1
 start は、`--procedure` を付けたとき、次を確かめる。1つでも違えば F8 にし、何が違うかを `message` に書く。
 
 - UTF-8 で読める（先頭の BOM は許す）。1 MiB 以下。
-- `# ` で始まる行がある。最初のその行の残りが、試験の名前である。
-- `## 対象` と `## 前提` の行がある。
+- `# ` で始まる行がある。最初のその行の残りの、前後の空白を除いたものが、試験の名前である。空なら F8。
+- `## 対象` と `## 前提` の行がある（行の後ろの空白は無視する）。
 - 見出しの列が、前から `No`、`操作`、`期待値` の表がある（最初のもの）。列の間の空白は無視する。次の行は区切りの行（`-` と `:` だけのセル）である。
-- 表に、1行以上ある。どの行も、セルが3つある。セルの区切りは、前に `\` のない `|` である。
+- 表に、1行以上ある。どの行も、セルが3つある。セルの区切りは、前に `\` のない `|` である。行の両端の `|` は、なくてもよい。表は、`|` を含まない最初の行で終わる。
 - No は、英数字と `-`、`.` だけで、1〜16 文字。同じ No がない。
 
 ### 7.4 報告のひな形
@@ -883,10 +908,10 @@ report は、実行のフォルダの `procedure.md` と `log.jsonl` から、`r
 | `## コマンド` | 3.1 の形。12 の操作と、引数の表（3.2）。1回に1つだけ動かすこと。前や後ろに、ほかのコマンド、変数、パイプ、`2>/dev/null` を付けないこと（wireshark-analysis-kit の M21 で、AI がコマンドに何かを足した）。1回の呼び出しは最長 60 秒なので、コマンドを動かす道具の待ち時間を 120 秒以上にすること。`--text` の値が `-` で始まるときの書き方。`/` で始まる文字は type で入れないこと（3.2） |
 | `## 結果` | JSON 1つであること。`\u3042` の形の文字は日本語として読むこと。終了コード（3.5）。失敗したら `message` を利用者に伝えること。`changed` と `changed_box` の読み方。`settled` が `false` のとき |
 | `## 画面の見方` | 画像は、Claude Code では Read、GitHub Copilot CLI では view で開く。開くのは `images.ai`。画像を見られないときは、推測せずに止めて、利用者に伝える。座標は、AI に見せた画像の画素の位置で書く。押す位置は、直前に撮った画面で決める。小さな文字は zoom、表示灯の色は color で確かめる（REQ-901） |
-| `## 試験の進め方` | 12.2 の流れ。start に `--procedure` を付ける。表の1行ずつ、`--step` を付けて操作し、結果の画面を見て、画面に出た文字と値を書き写す。試験手順書にない操作をしない。あいまいなら尋ねる。予期しない画面で止める。終わったら report を動かし、「見たこと」の列だけを書く。書き写し方（REQ-724） |
+| `## 試験の進め方` | 12.2 の流れ。start に `--procedure` を付ける。表の1行ずつ、`--step` を付けて操作し、結果の画面を見て、画面に出た文字と値を書き写す。試験手順書にない操作をしない。あいまいなら尋ねる。予期しない画面で止める。終わったら report を動かし、「見たこと」の列だけを書く。書き写し方（REQ-724）。前提を確かめる最初の画面は、`--step` なしで撮る（報告の「試験手順書の行にない操作」に出る）。入力のない行も、その行の No を付けて画面を撮り、根拠の画像を残す。押し直してよいのは、画面が変わらず、押す位置が外れていたときだけで、同じ No で押し直す（REQ-712 のとおり記録に残る）。画面は変わったが期待値と違うときは、押し直さずに、見たことを書いて次へ進む。次の行ができなければ止める。「見たこと」を書くときは、各行の AI に見せた画像（`images/NNNN_ai.png`。なければ `NNNN_screen.png`）を開く。報告のリンクは元の画像なので、その座標を zoom と color に使わない |
 | `## 対話での操作` | 12.4 の流れ。start（`--procedure` なし）、screenshot、押す位置を決めて tap、結果の画面で確かめる。あいまいなら尋ねる。終わったら、何をしたかと、結果の画面を伝える |
 | `## 日本語の入力` | type は ASCII だけ。日本語は、HMI の画面に出るキーボードをタップして入れる（REQ-406） |
-| `## してはいけないこと` | 8.4 の言葉。ほかの節に書いた「しない」の決まりも、ここに短くまとめる（REQ-022） |
+| `## してはいけないこと` | 8.4 の言葉。ほかの節に書いた「しない」の決まりも、ここに短くまとめる（REQ-022）。設定ファイル（`.hmi-vnc/config.json`）を開いて読まない（パスワードが書いてあることがある。接続先は check で確かめる。憲章 第32条） |
 
 ### 8.2 手引き（reference/test-procedure.md）
 
@@ -905,7 +930,7 @@ report は、実行のフォルダの `procedure.md` と `log.jsonl` から、`r
 | `## HMI の準備` | GOT2000 と GOT3000 の VNC サーバーの機能の準備。ライセンス（GOT2000 は GT25-VNCSKEY。GOT3000 のライセンスの型名は、何も書かない。仕様書の 18章。13章の6番）、パスワード（操作用と見るだけ用）、操作の権利の設定（権限保証時間）。どれも GT Designer3 と GOT の取扱説明書で確かめること |
 | `## 設定ファイル` | 3.3 の書き方と見本。パスワードは環境変数を勧めること。PowerShell と bash での環境変数の設定の仕方。環境変数は CLI を起動する前に設定すること |
 | `## 使い方` | 試験の頼み方と、対話での頼み方の例。結果が実行のフォルダに残ること |
-| `## 知っておくこと` | REQ-902 の各項目と、macOS は確かめていないこと（REQ-012） |
+| `## 知っておくこと` | REQ-902 の各項目と、macOS は確かめていないこと（REQ-012）。最後に `### サンドボックス` を置く（F11 の文が、README の「サンドボックス」を指す）。CLI の確認を減らす設定と、サンドボックスの外で動かす設定は、版で変わりうるので、設定の名前を書かず、どの設定かと、確認を省くと人の確かめなしで HMI に送られることを書く。長押しやドラッグの途中で、CLI ごと強く止めると（Windows のタスクの終了など）、押したまま残ることがあるので、HMI の画面で確かめること（3.9） |
 | `## してはいけないこと` | 最後の節（REQ-022） |
 
 README に、エミュレータのことは書かない（REQ-1006）。
@@ -1178,7 +1203,7 @@ GOT が2台目をどう扱うか（断るか、前を切るか、理由の文を
 | `test_output_is_one_line_of_ascii_json` | REQ-015 | 既定のエミュレータと設定で、12 の操作を1回ずつ（check、start、screenshot、tap 400 300、longpress 400 300 --seconds 0.5、drag 400 300 410 300、type --text 1、key Tab、wait time --seconds 0.2、zoom 0 0 10 10、color 0 0、report。report のために start に `--procedure` を付ける）と、失敗1つ（start --target nosuch） | どれも、標準出力が ASCII だけの1行の JSON 1つで、`ok` と `message` がある。`message` を読むと日本語の文字がある。項目の並びが 6章の順である。標準エラー出力が空 |
 | `test_runs_from_the_shell` | REQ-015、REQ-012 | 名前に空白と日本語のある作業フォルダ（`作業 フォルダ`）。`uv run --no-project --no-config '<SCRIPT>' screenshot --run '<実行>'` を、ファイルに書いて、シェルで動かす。Linux では bash。Windows では、PowerShell 7（`pwsh`）、Windows PowerShell 5.1（`powershell`）、Git Bash。Git Bash は、`git` の場所から `bin\bash.exe` を探す（PATH の `bash` は、WSL のものでありうる）。PowerShell のファイル（.ps1）は、BOM 付きの UTF-8 で書く（Windows PowerShell 5.1 は、BOM のないファイルを、UTF-8 として読まない）。bash と Git Bash のファイルは、BOM なしの UTF-8 で、改行は `\n`。その PC にないシェルは飛ばし、飛ばしたことをテストの出力に書く | どのシェルでも、終了コード 0、JSON が読め、`images.original` を読むと `作業 フォルダ` を含み、そのファイルがある |
 | `test_exit_codes` | REQ-016 | screenshot（成功）。start --target nosuch。設定のパスワードを `wrongpw1` にした check --target emu。FakeServer が FramebufferUpdate の代わりに種類 150 を送る screenshot。wait change --timeout 0.5 | 順に 0、2、2、1、1 |
-| `test_failures_explain_what_to_check` | REQ-017 | 3.8 の F1〜F34 を、それぞれ起こす。起こし方は、10.4 のほかの行と同じである。ほかの行にないものは、次のとおり。F12：FakeServer が `HELLO WORLD\n` を送る。F32：FakeServer が、最初の画面を全部送り、tap の変わった所を求める要求を受けてから切る。F33：`run_main` で、モジュールの `open` を、`images` の中のファイルを開くときに `OSError(errno.ENOSPC, …)` を出すものに差し替えて、screenshot | どれも `ok` が `false`、`error` が 3.8 の名前、終了コードが 3.8 のとおり、`message` に日本語と、3.8 の目印の言葉がある。F32 では、FakeServer が受け取ったポインターの知らせの最後が、ボタンを離したもの（mask 0）である |
+| `test_failures_explain_what_to_check` | REQ-017 | 3.8 の F1〜F35 を、それぞれ起こす。起こし方は、10.4 のほかの行と同じである。ほかの行にないものは、次のとおり。F12：FakeServer が `HELLO WORLD\n` を送る。F32：FakeServer が、最初の画面を全部送り、tap の変わった所を求める要求を受けてから切る。F33：`run_main` で、モジュールの `open` を、`images` の中のファイルを開くときに `OSError(errno.ENOSPC, …)` を出すものに差し替えて、screenshot。F35：`run_main` で `hold` を、`KeyboardInterrupt` を出すものに差し替え、`screen="jog"` で longpress 140 140 | どれも `ok` が `false`、`error` が 3.8 の名前、終了コードが 3.8 のとおり、`message` に日本語と、3.8 の目印の言葉がある。F32 では、FakeServer が受け取ったポインターの知らせの最後が、ボタンを離したもの（mask 0）である |
 | `test_uses_only_the_standard_library` | REQ-014 | スクリプトを `ast` で読む | 読み込むモジュールが、3.1 の並びの中だけ |
 | `test_copied_skill_runs_with_uv_and_creates_nothing` | REQ-013、REQ-014 | `skills/hmi-vnc` だけを一時フォルダに写す。別の作業フォルダに、既定の設定と、`3.99` と書いた `.python-version` と、`pyproject.toml` を置く。環境変数 `UV_PYTHON` を外し、写したスクリプトを 3.1 の形で動かす（check --target emu、start、screenshot） | どれも成功。写したスキルのフォルダのファイルの一覧が変わらない。作業フォルダに増えたのは `hmi-vnc-runs/` だけ |
 | `test_one_skill_one_script` | REQ-018 | `skills/` と `skills/hmi-vnc/scripts/` を見る。存在しない操作 `click 1 1 --run x` | スキルのフォルダは `hmi-vnc` だけ。`scripts/` は `hmi_vnc.py` だけ。`click` は F1 |
@@ -1211,6 +1236,7 @@ GOT が2台目をどう扱うか（断るか、前を切るか、理由の文を
 | `test_longpress` | REQ-403 | `screen="jog"` のエミュレータで longpress 140 140 --seconds 2。longpress 140 140（秒なし）。longpress 1 1 --seconds 30.1。--seconds 0 | 1つ目：`touch` の `target` が `jog`、`held_ms` が 1900〜2300。エミュレータの記録の `state` が、押している間に `jog` `moving`、離したあと `stopped`。2つ目：`held_ms` が 1900〜2300。3つ目と4つ目：F2 |
 | `test_drag` | REQ-404 | `screen="jog"` で drag 40 308 460 308 --seconds 0.5。drag 40 308 100 308（秒なし）。drag 1 1 2 2 --seconds 10.1 | 1つ目：`touch` の `path` が 10 点以上、x が増えるだけ、最初が (40, 308)、最後が (460, 308)。`held_ms` が 450〜900。`state()["slider"]` が 70。2つ目：`held_ms` が 450〜900。3つ目：F2 |
 | `test_release_even_on_failure` | REQ-405 | `run_main` で `hold` を、2回目の呼び出しで `RuntimeError` を出すものに差し替え、`screen="jog"` で longpress 140 140 | F34（終了コード 1）。エミュレータの記録の `pointer` の最後が mask 0 で、`disconnect` より前。`disconnect` の `pressed_at_close` が `false`。`state()["jog"]` が `stopped` |
+| `test_release_when_stopped_from_outside` | REQ-405 | `screen="jog"` のエミュレータで、スクリプトを別のプロセスで動かし（`subprocess.Popen`。`[sys.executable, SCRIPT, …]`）、longpress 140 140 --seconds 5。エミュレータの記録に、押した `pointer`（mask 1）が出るまで待ってから、知らせを送る。Linux と macOS では、SIGTERM、SIGINT、SIGHUP を1つずつ（subTest）。Windows では、`creationflags=subprocess.CREATE_NEW_PROCESS_GROUP` で動かし、`os.kill(pid, signal.CTRL_BREAK_EVENT)` | どれも、知らせから 3 秒以内に終わる。終了コード 1。標準出力が1行の JSON で、`error` が `interrupted`、`message` に `止められました`。標準エラー出力が空。操作の記録の最後の行の `error` が `interrupted`。エミュレータの記録の `pointer` の最後が mask 0 で、`disconnect` より前。`disconnect` の `pressed_at_close` が `false`。`state()["jog"]` が `stopped` |
 | `test_type_ascii_only` | REQ-406 | `screen="setting"` で type --text 45.5。type --text 4あ。type --text ""。201 文字。type --text=-1 | 1つ目：エミュレータの記録の `key` が、0x34、0x35、0x2e、0x35 の順に、どれも down の次に up。`state()["entry"]` が `45.5`。2つ目：F25（`message` に `あ`）で、エミュレータの記録に `connect` がない。3つ目と4つ目：F2。5つ目：成功し、`key` の最初が 0x2d |
 | `test_keys` | REQ-407 | `KEYS` を見る。`screen="setting"` で type --text 45.5 のあと key Enter。key BackSpace。key F1。key enter | `KEYS` が 4.5 の表と同じ（23 個）。Enter のあと `state()["setpoint"]` が `45.5`。各キーの keysym が表のとおり。`key enter` は F26 |
 | `test_operations_return_after_screen` | REQ-408 | 既定のエミュレータで screenshot のあと tap 150 130。`delay=0.5` のエミュレータで tap 150 130 | 1つ目：`before` が、メインの画面の `emu.rgb()` の SHA-256 と同じ。`screen.id` が、ポンプの画面の SHA-256 と同じ。`changed` が `true`、`settled` が `true`、`images.original` がある。2つ目：撮った画面がポンプの画面（`changed` が `true`） |
@@ -1323,7 +1349,7 @@ CI の定義は `.github/workflows/hmi-vnc-kit.yml` に置く（REQ-1102）。
 | OS は `windows-latest` と `ubuntu-24.04`。OS ごとに1つのジョブ。`fail-fast: false` | REQ-012、REQ-1102 |
 | Python は `3.x`。uv は `astral-sh/setup-uv` | wireshark-analysis-kit と同じ |
 | Linux では、`tigervnc-standalone-server`、`tigervnc-tools`、`x11-utils`、`x11-xserver-utils`、`xfonts-base` を apt で入れる | 10.5 の Xvnc、vncpasswd、xev、xsetroot と、`test_font_file_is_reproducible` のフォント |
-| どちらの OS でも、`uv tool install vncdotool==2.0.0` で vncdotool を入れる | 10.5。版を決めて、結果がぶれないようにする |
+| どちらの OS でも、`uv tool install vncdotool==2.0.0` で vncdotool を入れる。`uv tool dir --bin` の場所を `GITHUB_PATH` に足す | 10.5。版を決めて、結果がぶれないようにする。`vncdo` を、どちらの OS でも PATH から見つけられるようにする |
 | 環境変数 `PYTHONDONTWRITEBYTECODE=1` を付けて、`python -m unittest discover -s tests -v` を1回動かす | テストは1つのフォルダにまとまっている |
 | 版を CI のログに残す手順を置く（Python、uv、vncdotool、Linux では Xvnc）。失敗しても、合否に関わらせない | テストの結果を読むときに要る |
 | AI を動かす試験（`tests/ai`）は動かさない | REQ-1105 |
@@ -1416,7 +1442,7 @@ AI のふるまいは、スクリプトのテストでは確かめられない�
 | REQ-402 | 3.2、5.2 | `test_outside_screen` |
 | REQ-403 | 4.5 | `test_longpress`、`test_limits_match_the_script`、`test_script_against_tigervnc` |
 | REQ-404 | 4.5 | `test_drag`、`test_limits_match_the_script`、`test_script_against_tigervnc` |
-| REQ-405 | 4.5、3.7 | `test_release_even_on_failure`、`test_time_limit` |
+| REQ-405 | 4.5、3.7、3.9 | `test_release_even_on_failure`、`test_release_when_stopped_from_outside`、`test_time_limit` |
 | REQ-406 | 4.5、8.1、3.2 | `test_type_ascii_only`、`test_japanese_input`、`test_command_form`、`test_script_against_tigervnc` |
 | REQ-407 | 4.5 | `test_keys` |
 | REQ-408 | 4.6 | `test_operations_return_after_screen` |
