@@ -32,10 +32,12 @@ RECTS_MAX = 10000  # 1つの FramebufferUpdate の四角形の数
 CUT_TEXT_MAX = 1048576  # ServerCutText の長さ（バイト）
 COLOUR_MAP_MAX = 65536  # SetColourMapEntries の、最初の番号 + 色の数の上限
 AREA_TIMES = 4  # 1つの FramebufferUpdate の四角形の面積の合計の上限は、画面の面積のこの倍
+HEIGHT_TIMES = 256  # 1つの FramebufferUpdate の四角形の高さの合計の上限は、画面の高さのこの倍（幅か高さが 0 のものは数えない）
 NAME_CHARS = 100  # 名前を切る長さ（文字。REQ-803）
 REASON_CHARS = 200  # 理由の文を切る長さ（文字。REQ-803）
 
 LIMIT_SECONDS = 2.0  # test_limits：上限を超えたら、これより早く終わる（10.4）
+ZERO_SECONDS = 3.0  # test_limits：幅 0 の四角形のあとの screenshot は、これより早く終わる（10.4）
 WIDTH, HEIGHT = 800, 480  # 偽のサーバーの画面の大きさ（handshake の既定）
 
 
@@ -111,7 +113,10 @@ class ProtocolTests(unittest.TestCase):
     """HMI から受け取るデータの扱い（13章、設計書の 4.2）。"""
 
     def test_limits(self):
-        """REQ-801：HMI が送る長さや数や面積が上限を超えたら、残りを読まずに切り、F20 を返す。"""
+        """REQ-801：HMI が送る長さや数や面積や高さの合計が上限を超えたら、残りを読まずに切り、F20 を返す。
+
+        幅 0 の四角形は、数に入れるが、高さの合計に数えず、画素の処理もしないので、速く読み終える（4.2）。
+        """
         require_script()
         before_init = handshake()[:-1]  # ServerInit を送る前まで（ClientInit を受けるところまで）
         reason_steps = [("send", rfb_version(3, 8)), ("recv", 12),
@@ -121,6 +126,9 @@ class ProtocolTests(unittest.TestCase):
         # 1920×1080 の画面で、画面全体の CopyRect（元 (0, 0)、先 (0, 0)）を 10,000。16 バイトで、画面全体を写させる
         big_w, big_h, copies = 1920, 1080, 10000
         whole_copies = fb_update(*[copy_rect(0, 0, big_w, big_h, 0, 0)] * copies)
+        # 1920×1080 の画面で、1×1080 の CopyRect（元 (0, 0)、先 (0, 0)）を 300。数と面積は上限の中で、高さの合計だけが超える
+        columns = 300
+        column_copies = fb_update(*[copy_rect(0, 0, 1, big_h, 0, 0)] * columns)
         cases = [
             # (名前, 偽のサーバーの手順)
             ("幅 0", handshake(width=0)),
@@ -137,6 +145,8 @@ class ProtocolTests(unittest.TestCase):
                                                                      ("send", colour_map_head)]),
             ("画面全体の CopyRect を 10,000", handshake(width=big_w, height=big_h) + [("until", 3),
                                                                               ("send", whole_copies)]),
+            ("1×1080 の CopyRect を 300", handshake(width=big_w, height=big_h) + [("until", 3),
+                                                                           ("send", column_copies)]),
         ]
         # 送る値が、本当に 4.2 の上限を超えていることを確かめておく
         self.assertGreater(5000, NAME_MAX)
@@ -146,15 +156,38 @@ class ProtocolTests(unittest.TestCase):
         self.assertGreater(790 + 20, WIDTH)
         self.assertGreater(795 + 10, WIDTH)
         self.assertGreater(65535 + 2, COLOUR_MAP_MAX)
-        # 四角形の数は上限の中で、面積の合計だけが上限を超える
+        # 四角形の数は上限の中で、面積の合計が上限を超える（5 つ目の頭で、画面の 5 倍になる）。
+        # 高さの合計も上限（256 × 1080）を超える（257 個目の頭で）。このため、この場合だけでは、
+        # 面積の上限があることを確かめられない（面積の上限がなくても、高さの上限で F20 になる）
         self.assertLessEqual(copies, RECTS_MAX)
         self.assertGreater(copies * big_w * big_h, AREA_TIMES * big_w * big_h)
+        # 四角形の数と面積の合計は上限の中で、高さの合計だけが上限（256 × 1080）を超える
+        self.assertLessEqual(columns, RECTS_MAX)
+        self.assertLessEqual(columns * 1 * big_h, AREA_TIMES * big_w * big_h)
+        self.assertGreater(columns * big_h, HEIGHT_TIMES * big_h)
         for name, steps in cases:
             with self.subTest(case=name):
                 code, result, seconds, *_ = screenshot_with(steps)
                 assert_failure(self, code, result, "F20")
                 self.assertLess(seconds, LIMIT_SECONDS, "%s：%.2f 秒かかりました（長さを信じて読み続けていないか）"
                                 % (name, seconds))
+
+        # 最後のもの：最初の画面の前に、1つの FramebufferUpdate で、幅 0、高さ 1080 の CopyRect（元 (0, 0)）を 5,000 と、
+        # 幅 0、高さ 1080 の Raw（画素のバイトはない）を 5,000 送り、そのあと、ふつうに画面全体を送る。
+        # 幅 0 の四角形は、数には入れる（合わせて 10,000 で、上限の中）が、高さの合計に数えず、画素の処理もしない（4.2）
+        zeros = 5000
+        zero_rects = [copy_rect(0, 0, 0, big_h, 0, 0)] * zeros + [rect_header(0, 0, 0, big_h, 0)] * zeros
+        big_rgb = (bytes(range(256)) * (big_w * big_h * 3 // 256 + 1))[:big_w * big_h * 3]
+        zero_steps = handshake(width=big_w, height=big_h) + [("until", 3),
+                                                             ("send", fb_update(*zero_rects)),
+                                                             ("send", frame(big_w, big_h, big_rgb))]
+        self.assertLessEqual(len(zero_rects), RECTS_MAX)
+        with self.subTest(case="幅 0、高さ 1080 の四角形を 10,000 のあと、画面全体"):
+            code, result, seconds, *_ = screenshot_with(zero_steps)
+            self.assertEqual(code, 0, result)
+            self.assertIs(result.get("ok"), True, result)
+            self.assertLess(seconds, ZERO_SECONDS, "%.2f 秒かかりました（幅 0 の四角形を、1行ずつ処理していないか）"
+                            % seconds)
 
     def test_unknown_message(self):
         """REQ-802：知らない種類の知らせ（7）が来たら、切って F21 を返す。message に番号がある。"""

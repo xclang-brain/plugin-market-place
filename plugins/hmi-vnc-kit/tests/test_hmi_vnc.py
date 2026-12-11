@@ -686,7 +686,10 @@ class AConnectionTests(unittest.TestCase):
             self.assertEqual(emu.state()["clients"], 0)
 
     def test_time_limit(self):
-        """REQ-020、REQ-405、REQ-603：通信の上限で F28 にする。押す前に見積もる。監視タイマーで 60 秒に止める。"""
+        """REQ-020、REQ-405、REQ-603：通信の上限で F28 にする。押す前に見積もる。監視タイマーで 60 秒に止める。
+
+        知らせを読んでいる途中で通信の上限に達したら、待つ操作でも F28 にし、画面を撮らない（3.7）。
+        """
         module = script_module()
         self.assertEqual(module.TIME_LIMIT, 60)
         self.assertEqual(module.NET_LIMIT, 55)
@@ -731,6 +734,27 @@ class AConnectionTests(unittest.TestCase):
             self.assertEqual(process.returncode, 1, stderr)
             # TIME_LIMIT を 1 にしたので、目印の言葉「60 秒」は探さない（文が定数から作られれば「1 秒」になる）
             assert_failure(self, 1, check_output(process.stdout, stderr), "F28", "秒", marks=False)
+        # (d) 待つ操作の、知らせの途中で上限に達する。偽のサーバー（3.8、方式 1、8×8）は、最初の画面を全部送り、
+        # 最初の変わった所を求める要求に、FramebufferUpdate の始め（四角形 1 つ、8×8 の Raw の頭と、画素の 10 バイト
+        # だけ）を送ってから、10 秒何も送らない。知らせと知らせの間ではないので、F27 でなく F28（3.7）
+        width, height = 8, 8
+        first = pattern(width, height)
+        changed = bytes(255 - v for v in first)
+        partial = fb_update(count=1) + rect_header(0, 0, width, height, 0) + encode_pixels(changed)[:10]
+        steps = handshake(version="3.8", security=1, width=width, height=height) + [
+            ("until", 3), ("send", frame(width, height, first)),
+            ("until", 3), ("send", partial), ("wait", 10)]
+        with fake_work(steps) as (fake, cwd, run_folder):
+            began = time.perf_counter()
+            code, result, _ = main_run(cwd, "wait", "change", "--timeout", "50", "--run", run_folder,
+                                       patch={"NET_LIMIT": 3})
+            elapsed = time.perf_counter() - began
+            line = read_log(cwd, run_folder)[-1]
+        with self.subTest(case="d"):
+            assert_failure(self, code, result, "F28")
+            self.assertTrue(2.95 <= elapsed <= 5, elapsed)  # 下の端は 0.05 秒の幅を引いた（10.1）
+            self.assertEqual(line["error"], "time_limit", line)
+            self.assertEqual(line["images"], [], line)  # 画面を撮らない（3.7）
 
 
 # ---- 設定ファイルと check ----
@@ -1704,12 +1728,42 @@ class BOperationTest(BCase):
         """REQ-104、REQ-603：思わぬ誤り（F34）の文とトレースバックに、パスワードの文字があれば、詳しく書かない。
 
         パスワードの所だけを *** に置き換えると、置き換えた場所から、パスワードが分かることがある（3.6）。
+        エスケープした形（repr、JSON）も、ほかの接続先のパスワードも、隠す。型の名前にパスワードの文字があれば、型の名前も書かない。
         """
         def broken_hold(error):
-            """1回目の呼び出しで error を出す hold。"""
+            """1回目の呼び出しで error を出す hold。2回目からは、ふつうに眠る。"""
+            calls = []
+
             def hold(seconds):
-                raise error
+                calls.append(seconds)
+                if len(calls) == 1:
+                    raise error
+                time.sleep(seconds)
             return hold
+
+        def strings_in(value):
+            """JSON を読んだ値の中の、文字の値の全部（dict と list の中も）。"""
+            if isinstance(value, str):
+                return [value]
+            if isinstance(value, dict):
+                return [s for v in value.values() for s in strings_in(v)]
+            if isinstance(value, list):
+                return [s for v in value for s in strings_in(v)]
+            return []
+
+        def tap_without_auth(targets, error):
+            """認証なしのエミュレータで tap 400 300 を動かす。hold は、1回目の呼び出しで error を出す。
+
+            targets は、エミュレータから設定の targets を作る関数。(終了コード, 結果, 標準エラー出力, log.jsonl の値) を返す。
+            設定ファイルは workdir が json.dumps で書くので、\\ と " を含むパスワードも、そのまま読まれる。
+            """
+            with emulator(auth=False) as emu, workdir(targets(emu)) as cwd:
+                run_folder = start_run(cwd)
+                code, result, stderr = run_main(cwd, "tap", 400, 300, "--run", run_folder,
+                                                patch={"hold": broken_hold(error)})
+                emu.wait_idle()
+                values = [s for line in read_log(cwd, run_folder) for s in strings_in(line)]
+            return code, result, stderr, values
 
         # 1つ目：設定のパスワードは operate1（既定のエミュレータのとおり）。誤りの文に、パスワードがある
         with emulator() as emu, workdir(emu_targets(emu, password=PASSWORD)) as cwd:
@@ -1746,6 +1800,42 @@ class BOperationTest(BCase):
             # 型の名前と「…」だけを書く（3.6）
             self.assertIn("RuntimeError", stderr)
             self.assertIn("詳しくは書きません", stderr)
+
+        # 3つ目から7つ目：誤りの文に、パスワードの、そのままの形かエスケープした形（repr、JSON）がある。
+        # 7つ目は、使わない接続先 b のパスワード（設定ファイルのどの接続先の password も隠す。3.6）
+        backslash = "ab\\cd123"  # ab\cd123（repr と JSON では、\ が \\ になる）
+        quotes = "it's\"ok1"  # it's"ok1（repr では ' の前に、JSON では " の前に \ が付く）
+        other = "zz9secret"
+        cases = [
+            # (名前, 設定の targets を作る関数, 隠すパスワード, hold が出す誤り, ほかに探す形)
+            ("3", lambda emu: emu_targets(emu, password=backslash), backslash, KeyError(backslash), []),
+            ("4", lambda emu: emu_targets(emu, password=backslash), backslash, RuntimeError("%r" % backslash), []),
+            ("5", lambda emu: emu_targets(emu, password=backslash), backslash,
+             RuntimeError("%r" % backslash.encode("ascii")), [repr(backslash.encode("ascii"))]),
+            ("6", lambda emu: emu_targets(emu, password=quotes), quotes, KeyError(quotes), []),
+            ("7", lambda emu: {**emu_targets(emu, password=None), **emu_targets(emu, name="b", password=other)},
+             other, RuntimeError("x %s y" % other), []),
+        ]
+        for name, targets, password, error, extra in cases:
+            forms = [password, repr(password), json.dumps(password)] + extra
+            with self.subTest(case=name, forms=forms):
+                code, result, stderr, values = tap_without_auth(targets, error)
+                self.assert_failure(code, result, "internal_error", "詳しくは書きません")
+                self.assertIn("詳しくは書きません", stderr)
+                for form in forms:
+                    self.assertNotIn(form, result["message"])
+                    self.assertNotIn(form, stderr)
+                    for value in values:
+                        self.assertNotIn(form, value, "log.jsonl の値に、パスワードの形 %s があります" % form)
+
+        # 8つ目：パスワードが Error。型の名前（RuntimeError）にもパスワードの文字があるので、型の名前も書かない（3.6）
+        with self.subTest(case="8"):
+            code, result, stderr, _ = tap_without_auth(lambda emu: emu_targets(emu, password="Error"),
+                                                       RuntimeError("boom"))
+            self.assert_failure(code, result, "internal_error", "詳しくは書きません")
+            self.assertIn("詳しくは書きません", stderr)
+            self.assertNotIn("Error", result["message"])
+            self.assertNotIn("Error", stderr)
 
     def test_release_when_stopped_from_outside(self):
         """REQ-405：長押しの途中で外から止められても（SIGTERM、SIGINT、SIGHUP。Windows では CTRL_BREAK）、離してから切り、F35 を返す。"""
