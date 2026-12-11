@@ -1,0 +1,17 @@
+{
+  "name": "hmi-vnc-kit",
+  "version": "0.1.0",
+  "description": "VNC サーバーの機能を持つ HMI（三菱電機の GOT2000、GOT3000 など）を、AI が VNC で操作する。試験手順書による HMI の試験と報告づくり、自然な言葉での HMI の操作に使える。",
+  "author": {
+    "name": "xclang-brain"
+  },
+  "repository": "https://github.com/xclang-brain/plugin-market-place",
+  "license": "MIT",
+  "keywords": [
+    "hmi",
+    "vnc",
+    "got2000",
+    "got3000",
+    "testing"
+  ]
+}

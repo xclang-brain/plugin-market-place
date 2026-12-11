@@ -1,0 +1,79 @@
+# hmi-vnc-kit のテストを、Windows と Linux のマシンで動かす（設計書の 10.6）。
+# テストは、全部、プラグインの tests/ にあり、1回の unittest discover で動く。
+# 既存のプログラムとの確かめ（設計書の 10.5）のために、vncdotool を、Linux では TigerVNC と X の道具も入れる。
+# AI を動かして確かめる試験は、費用がかかるので動かさない（設計書の 10.7）。
+name: hmi-vnc-kit
+
+on:
+  push:
+    paths:
+      - 'plugins/hmi-vnc-kit/**'
+      - '.github/plugin/marketplace.json'
+      - '.claude-plugin/marketplace.json'
+      - 'README.md'
+      - '.github/workflows/hmi-vnc-kit.yml'
+  pull_request:
+    paths:
+      - 'plugins/hmi-vnc-kit/**'
+      - '.github/plugin/marketplace.json'
+      - '.claude-plugin/marketplace.json'
+      - 'README.md'
+      - '.github/workflows/hmi-vnc-kit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  tests:
+    name: テスト（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    defaults:
+      run:
+        working-directory: plugins/hmi-vnc-kit
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+      # スクリプトは uv run で動かす。vncdotool も uv で入れる
+      - uses: astral-sh/setup-uv@v6
+      # Xvnc と vncpasswd（TigerVNC）、xev と xsetroot（X の道具）、エミュレータの文字のテストに使うフォント
+      - name: TigerVNC と X の道具を入れる（Linux）
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update --quiet &&
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet
+          tigervnc-standalone-server tigervnc-tools x11-utils x11-xserver-utils xfonts-base
+      # 版を決めて、結果がぶれないようにする。uv のツールの置き場を PATH に足す
+      - name: vncdotool を入れる
+        shell: bash
+        run: |
+          uv tool install vncdotool==2.0.0
+          uv tool dir --bin >> "$GITHUB_PATH"
+      # テストの結果を読むときに要る版を、記録に残す。合否には関わらない
+      - name: 版を記録に残す（Linux）
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          python --version
+          uv --version
+          vncdo --version
+          Xvnc -version
+      - name: 版を記録に残す（Windows）
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          python --version
+          uv --version
+          vncdo --version
+      - name: テスト
+        run: python -m unittest discover -s tests -v

@@ -11,7 +11,7 @@ copilot plugin marketplace add xclang-brain/plugin-market-place
 copilot plugin install <プラグインの名前>@plugin-market-place
 ```
 
-- Claude Code で使えるのは、embedded-debug-kit と wireshark-analysis-kit です。`claude plugin marketplace add xclang-brain/plugin-market-place` の後に、`claude plugin install <プラグインの名前>@plugin-market-place` で入れます。
+- Claude Code で使えるのは、embedded-debug-kit、wireshark-analysis-kit、hmi-vnc-kit です。`claude plugin marketplace add xclang-brain/plugin-market-place` の後に、`claude plugin install <プラグインの名前>@plugin-market-place` で入れます。
 - 入っているプラグインの一覧は、`copilot plugin marketplace browse plugin-market-place` でも見られます。
 - プラグインを使う前に要る準備（試験的機能を有効にする、など）は、それぞれのプラグインの README に書いてあります。
 
@@ -27,6 +27,7 @@ copilot plugin install <プラグインの名前>@plugin-market-place
 | [handoff-compare-report](plugins/handoff-compare-report/) | 病棟の申し送りの3つの形（AI なし／AI が全体を下書き／事実の欄だけ AI）の机上の比較で、形ごとに漏れや時間を数え、結論つきの比較報告 compare_report.md を作る | 0.1.0 |
 | [embedded-debug-kit](plugins/embedded-debug-kit/) | 組み込み機器の C/C++ の不具合を、AI が実機で試しながら直す。スキル、作業エージェント、統括・検証エージェント、Web管理画面の4つの段階で使える。Claude Code でも使える | 0.1.0 |
 | [wireshark-analysis-kit](plugins/wireshark-analysis-kit/) | Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べる。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える。Claude Code でも使える | 0.2.0 |
+| [hmi-vnc-kit](plugins/hmi-vnc-kit/) | VNC サーバーの機能を持つ HMI（三菱電機の GOT2000、GOT3000 など）を、AI が VNC で操作する。試験手順書による HMI の試験と報告づくり、自然な言葉での HMI の操作に使える。Claude Code でも使える | 0.1.0 |
 
 coverity-triage-kit の使い方と仕組みは、[説明サイト](https://xclang-brain.github.io/plugin-market-place/) でも読めます（ソースは `docs-site/`）。
 
