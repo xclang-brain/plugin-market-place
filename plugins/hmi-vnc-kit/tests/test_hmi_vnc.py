@@ -1726,8 +1726,9 @@ class BOperationTest(BCase):
             self.assertNotIn(PASSWORD, log_text)
             self.assertIn("RuntimeError", stderr)
             self.assertIn("詳しくは書きません", stderr)
-            # パスワードの所だけを *** に置き換えた文も、書かない（3.6。型の名前と「…」だけを書く）
-            self.assertNotIn("***", result["message"])
+            # パスワードの所だけを *** に置き換えた文も、書かない（3.6。型の名前と「…」だけを書く）。
+            # 標準出力、標準エラー出力、log.jsonl のどこにもない
+            self.assertNotIn("***", stdout_text(result))
             self.assertNotIn("***", stderr)
             self.assertNotIn("***", log_text)
 
@@ -2154,32 +2155,50 @@ class BWaitTest(BCase):
                 self.assertTrue((cwd / run_folder / name).is_file(), name)
 
     def test_request_pace(self):
-        """REQ-801、REQ-501：変わらない画面にすぐ答える HMI にも、変わった所を求める要求を、休みなく送り続けない。
+        """REQ-801、REQ-501：変わらない画面にすぐ答える HMI にも、変わった所を求める要求を、休みなく送り続けない。止めもしない。
 
         画素の変わらない答えのあとは、前の要求から REQUEST_GAP（0.05 秒）たつまで、次の要求を送らない（4.6、4.7）。
-        1 秒待てば、要求は 20 ほどになる。
+        待つ操作（wait change）にも、操作のあとの落ち着き待ち（tap）にも、かかる。
+        どちらも、1 秒ほど待つ。要求は、1 秒に 20 ほどになる（Windows の時計の刻みでも 16 ほど）。
         偽のサーバーは、変わった所を求める要求に 40 回まで、すぐに答える。
-        間を空けないスクリプトは、40 回の答えを受けて、41 の要求を送る。
+        間を空けないスクリプトは、40 回の答えを受けて、41 の要求を送る（上の数 30 で分かる）。
+        変わらない答えのあとに、要求を止めてしまうスクリプトは、要求が 1 つになる（下の数 5 で分かる）。
         """
         width, height = 8, 8
         rgb = pattern(width, height)
-        answers = [
-            # (名前, 変わった所を求める要求への答え)
-            ("a", fb_update()),  # 四角形が 0 の FramebufferUpdate
-            ("b", fb_update(raw_rect(0, 0, 1, 1, encode_pixels(rgb[:3])))),  # 前と同じ画素の、1×1 の Raw の四角形
+        low, high = 5, 30  # 変わった所を求める要求の数の、下と上（10.4）
+        answer_count = 40  # 偽のサーバーが、すぐに答える回数。上の数より多い
+        self.assertGreater(answer_count, high)
+        empty = fb_update()  # 四角形が 0 の FramebufferUpdate
+        same = fb_update(raw_rect(0, 0, 1, 1, encode_pixels(rgb[:3])))  # 前と同じ画素の、1×1 の Raw の四角形
+        cases = [
+            # (名前, 変わった所を求める要求への答え, 操作と引数)
+            ("a", empty, ("wait", "change", "--timeout", 1)),
+            ("b", same, ("wait", "change", "--timeout", 1)),
+            ("c", empty, ("tap", 4, 4)),  # (a) と同じ偽のサーバー。落ち着き待ちにも REQUEST_GAP がかかる（4.6）
         ]
-        for name, answer in answers:
+        for name, answer, command in cases:
             # 最初の画面の要求に画面全体を送り、そのあとの要求には、来るたびにすぐ答える
             steps = handshake(version="3.8", security=1, width=width, height=height) + [
-                ("until", 3), ("send", frame(width, height, rgb))] + [("until", 3), ("send", answer)] * 40
+                ("until", 3), ("send", frame(width, height, rgb))] + [("until", 3), ("send", answer)] * answer_count
             with self.subTest(case=name), FakeServer(steps) as fake, workdir(emu_targets(fake, password=None)) as cwd:
                 run_folder = start_run(cwd)
-                code, result, _ = call(cwd, "wait", "change", "--timeout", 1, "--run", run_folder)
+                code, result, _ = call(cwd, *command, "--run", run_folder)
                 fake.wait(5)
-                self.assert_failure(code, result, "wait_timeout")
+                if name == "c":
+                    # 画面は変わらないので、離してから SETTLE_MIN（1 秒）で落ち着く（4.6）
+                    self.assert_ok(code, result)
+                    self.assertIs(result["changed"], False, result)
+                    self.assertIs(result["settled"], True, result)
+                else:
+                    self.assert_failure(code, result, "wait_timeout")
                 incremental = [r for r in update_requests(fake.messages) if r[0] == 1]
-                self.assertLessEqual(len(incremental), 30,
-                                     "変わった所を求める要求を、1 秒に %d 送りました" % len(incremental))
+                self.assertLessEqual(len(incremental), high,
+                                     "変わった所を求める要求を、1 秒ほどの間に %d 送りました（間を空けていません）"
+                                     % len(incremental))
+                self.assertGreaterEqual(len(incremental), low,
+                                        "変わった所を求める要求が、%d しかありません（変わらない答えのあとに、"
+                                        "要求を止めています）" % len(incremental))
 
 
 # ---- 記録（REQ-601〜REQ-604） ----
