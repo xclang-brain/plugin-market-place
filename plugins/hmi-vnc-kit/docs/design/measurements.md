@@ -41,6 +41,7 @@ VNC サーバー、Python、CLI の版を上げたら、ここを確かめ直す
 | M18 | Claude Code の Read で、縦長の PNG を見る（目安） |
 | M19 | uv run が、止める知らせ（シグナル）を、子のプロセスに渡すか |
 | M20 | CI（GitHub Actions）の Windows と Linux での、全部のテスト |
+| M21 | プラグインの形の確かめ（claude plugin validate） |
 
 ## コマンドの書き方
 
@@ -711,6 +712,19 @@ M16 と同じ形の画像を、縦長の 819×1456 で作り、Claude Code（2.1
 - この CI の Python（3.15.2）と uv（0.13.14）は、この文書の始めの PC（3.13.18、0.11.32）より新しい。スクリプトは、どちらでも動いた。
 - Linux の `test_script_against_tigervnc` は、通ったが、`ResourceWarning: unclosed file` を出す。テストの道具（Xvnc を動かす所）が、標準エラー出力の管を閉じていないためである。スクリプトのものではない。
 
+## M21 プラグインの形の確かめ（claude plugin validate）
+
+設計書の 8.5 のとおり、プラグインの形を確かめた。2026-12-11。Claude Code 2.1.345。
+
+```bash
+cd plugins/hmi-vnc-kit
+claude plugin validate --strict .
+```
+
+- 結果は `√ Validation passed` だった。
+- 知らせが1つあった（ICON_MISSING）。アイコンの画像がない、という知らせで、結果は変わらない。このリポジトリのほかのプラグインも、アイコンを持たない。
+- 根の `.claude-plugin/marketplace.json` と `.github/plugin/marketplace.json` は、JSON として読めた。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 19章の「まだ確かめていないこと」は、この節で扱う。確かめたら、この文書に節を足す。
@@ -722,6 +736,7 @@ M16 と同じ形の画像を、縦長の 819×1456 で作り、Claude Code（2.1
 | GOT が、タップと見なす押している時間の下限 | 同じ | 押すと画面の変わるボタンで、`press_ms` を 100、50、30、20 に変えて `tap` を動かし、`changed` を記録する |
 | GOT で、キーの入力（`type`、`key`）が効くか | 同じ | 数値を入れる窓を開き、`type --text 12` と `key Enter` を動かす。画面で値を見る |
 | GOT が、マウスのカーソルを画面に描くか（M6） | 同じ | 入力なしで `screenshot` を2回動かし、`screen.id` が同じかを見る。`tap` のあと、何もない所の画素が変わるかを見る |
+| GOT が、画面の変わらない間に、変わった所を求める要求（incremental）に、どう答えるか（答えない、四角形 0 で答える、同じ画素で答える）。答えるなら、どのくらいの速さか（設計書の 4.6 の `REQUEST_GAP` の前提） | 実機が使えるとき | 入力なしで `wait still --timeout 5` を動かし、パケットを取って（Wireshark）、要求と答えの数を数える |
 | 実際の回線での、画面の取得の時間 | 同じ | `screenshot` の始めから終わりまでの時間を、シェルで測る |
 | GitHub Copilot CLI が、シェルのコマンドを何秒で止めるか | 0.1.0 を出す前。手で | Copilot CLI から `wait time --seconds 50` を動かし、結果の JSON が AI に届くかを見る。届かなければ、届く秒数を探し、SKILL.md と仕様書の扱いを利用者と決める |
 | 2つの CLI が、画像を縮めてから AI に渡すか | 0.1.0 を出す前。手で | M16 と同じ形の、格子と印のある画像（1456×819 と 800×480）を作り、Copilot CLI の view で開かせて、印の座標を答えさせる。正解の座標と比べる。Claude Code は M16 で確かめた（1つのモデル、1回） |
