@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import signal
 import socket
 import struct
 import sys
@@ -62,6 +63,7 @@ DRAG_STEP = 0.05  # ドラッグで動かす間隔（秒）
 TYPE_DOWN = 0.02  # 文字のキーを押している時間（秒）
 TYPE_GAP = 0.03  # 文字のキーを離してから、次の文字まで（秒）
 KEY_DOWN = 0.05  # キーを押している時間（秒）
+SLICE = 0.1  # 待つときに、1回で眠る長さと、HMI からの受け取りを1回で待つ長さの上限（秒。設計書 3.9）
 KEYS = {
     "Enter": 0xFF0D, "Tab": 0xFF09, "BackSpace": 0xFF08, "Escape": 0xFF1B, "Delete": 0xFFFF,
     "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54, "Home": 0xFF50, "End": 0xFF57,
@@ -109,8 +111,11 @@ EXIT_CODES = {
     "password_required": 2, "auth_failed": 2, "screen_too_large": 2, "unsupported_pixel_format": 1,
     "protocol_error": 1, "unknown_message": 1, "no_response": 1, "incomplete_frame": 1, "outside_screen": 2,
     "not_ascii": 2, "unknown_key": 2, "wait_timeout": 1, "time_limit": 1, "no_image": 2, "report_exists": 2,
-    "file_exists": 1, "connection_lost": 1, "write_failed": 1, "internal_error": 1,
+    "file_exists": 1, "connection_lost": 1, "write_failed": 1, "internal_error": 1, "interrupted": 1,
 }
+
+# 外から止める知らせ（設計書 3.9）。その OS にあるものだけに、関数を付ける
+STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK")
 
 # ネットワークに出られないときの番号（Linux と macOS の errno と、Windows の WSA の番号）
 BLOCKED_ERRNOS = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM, 10051, 10065, 10013}
@@ -122,6 +127,16 @@ UNCHANGED_TEXT = ("操作の前と後で、画面が変わりませんでした�
 # ---- 1回の呼び出しの状態 ----
 CALL = {}  # main の始めに作り直す。記録の行と、監視タイマーが使う
 OUTPUT_LOCK = threading.Lock()  # 記録の行と標準出力を書くときのロック（設計書 3.7）
+# 外から止められたときの状態（設計書 3.9）。main の始めに作り直す。
+#   name：最初に受けた知らせの名前。これが決まったら、あとの知らせは無視する
+#   calm：途中で止まってはいけない所（HMI とつないでから切り終えるまでと、ファイルを書く間）の深さ
+#   pending：calm の間に受けた知らせを、まだ KeyboardInterrupt にしていない
+#   quiet：結果を書き始めた。このあとの知らせは無視する
+INTERRUPT = {"name": None, "calm": 0, "pending": False, "quiet": False}
+# CLI から動かしたとき（__main__）だけ True。main が終わるとき、止める知らせを、前の扱いに戻さずに無視にする。
+# 結果は書き終えていて、プロセスはすぐ終わる。戻すと、終わるまでの間に届いた知らせで、終了コードが変わったり、
+# 標準エラー出力に書かれたりする（設計書 3.9 の「2回目の知らせは無視する」）
+IGNORE_AFTER_MAIN = False
 
 
 class Stop(Exception):
@@ -178,13 +193,25 @@ def net_end():
 
 
 def hold(seconds):
-    """押している間と、キーの間の待ち。待ちは、いつもこの関数で行う（設計書 10.2）。"""
-    time.sleep(seconds)
+    """押している間と、キーの間の待ち。待ちは、いつもこの関数で行う（設計書 10.2）。
+
+    SLICE（0.1 秒）以下に分けて眠り、そのたびに、外から止められていないかを見る（設計書 3.9）。
+    Windows の Python は、眠っている間に届いた知らせのうち、SIGINT でしか目を覚まさないためである。
+    終わりの時刻は time.perf_counter で測る。Windows の Python 3.12 までの time.monotonic は、15.6 ミリ秒
+    ごとにしか進まず、短い待ちが長くなるためである。
+    """
+    end = time.perf_counter() + seconds
+    while True:
+        stop_if_asked()
+        left = end - time.perf_counter()
+        if left <= 0:
+            return
+        time.sleep(min(left, SLICE))
 
 
 def integer(text):
-    """整数の引数。ASCII の数字だけを受け付ける。"""
-    if not re.fullmatch(r"[+-]?[0-9]+", text):
+    """整数の引数。半角の数字（と、前の -）だけを受け付ける（設計書 3.2）。"""
+    if not re.fullmatch(r"-?[0-9]+", text):
         raise ValueError(text)
     return int(text)
 
@@ -209,6 +236,122 @@ def redact(text):
 
 def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
+
+
+# ---- 外から止められたとき（設計書 3.9） ----
+
+def signal_name(number):
+    """知らせの番号を、SIGTERM のような名前にする。"""
+    try:
+        return signal.Signals(number).name
+    except ValueError:
+        return "知らせ %d" % number
+
+
+def on_stop_signal(number, frame):
+    """止める知らせを受けたときの関数。KeyboardInterrupt を出す（設計書 3.9）。
+
+    2回目からの知らせと、結果を書き始めたあとの知らせは、無視する（後始末の途中で止まらないため）。
+    HMI とつないでいる間とファイルを書く間（calm）は、その場では出さない。次に待つ所（hold、受け取り、送る前）か、
+    calm を出る所で出す。どこで止められても、押したボタンとキーを離して切る所（close）まで、必ず進むためである。
+    """
+    if INTERRUPT["name"] is not None or INTERRUPT["quiet"]:
+        return
+    INTERRUPT["name"] = signal_name(number)
+    if INTERRUPT["calm"]:
+        INTERRUPT["pending"] = True
+        return
+    raise KeyboardInterrupt(INTERRUPT["name"])
+
+
+def stop_if_asked():
+    """calm の間に止める知らせを受けていたら、ここで KeyboardInterrupt を出す。"""
+    if INTERRUPT["pending"]:
+        INTERRUPT["pending"] = False
+        raise KeyboardInterrupt(INTERRUPT["name"])
+
+
+def calm_begin():
+    """途中で止まってはいけない所に入る。"""
+    INTERRUPT["calm"] += 1
+
+
+def calm_end():
+    """途中で止まってはいけない所を出る。その間に止める知らせを受けていたら、ここで KeyboardInterrupt を出す。"""
+    INTERRUPT["calm"] -= 1
+    if INTERRUPT["calm"] <= 0:
+        INTERRUPT["calm"] = 0
+        stop_if_asked()
+
+
+def catch_signals(saved):
+    """止める知らせに on_stop_signal を付け、前の扱いを saved に入れる（main が終わるときに戻す）。"""
+    INTERRUPT.update(name=None, calm=0, pending=False, quiet=False)
+    if threading.current_thread() is not threading.main_thread():
+        return  # signal.signal は、メインのスレッドでしか使えない
+    for name in STOP_SIGNALS:
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        try:
+            saved[number] = signal.getsignal(number)
+            signal.signal(number, on_stop_signal)
+        except (OSError, ValueError, RuntimeError):
+            saved.pop(number, None)
+
+
+def restore_signals(saved):
+    """止める知らせの扱いを、付ける前に戻す（設計書 3.9）。Python の外で付けた扱い（None）は、既定の扱いに戻す。
+
+    CLI から動かしたとき（IGNORE_AFTER_MAIN）は、戻さずに無視にする。on_stop_signal から無視へ、間を空けずに移る。
+    戻した扱い（呼び出し元の関数）が、届いた知らせで例外を出しても、残りを全部戻してから、その例外を出す。
+    途中で出ると、残りの知らせに on_stop_signal が付いたままになり、呼び出し元が、その知らせを受けられなくなる。
+    """
+    left = dict(saved)
+    error = None
+    while left:
+        try:
+            for number in list(left):
+                previous = left[number]
+                if IGNORE_AFTER_MAIN:
+                    handler = signal.SIG_IGN
+                else:
+                    handler = signal.SIG_DFL if previous is None else previous
+                try:
+                    if signal.getsignal(number) != handler:  # 付け替えたあとで例外が出たときは、付け直さない
+                        signal.signal(number, handler)
+                except (OSError, ValueError, TypeError, RuntimeError):
+                    pass
+                del left[number]
+        except BaseException as e:
+            # signal.signal は、付け替える前に、届いていた知らせの関数を動かす。そこで出たなら、まだ付け替えていない。
+            # どちらか分からないので、同じ知らせから続ける
+            if error is None:
+                error = e
+    if error is not None:
+        raise error
+
+
+def interrupted(e):
+    """外から止められたときの失敗（F35）。e は KeyboardInterrupt。"""
+    name = INTERRUPT["name"]
+    if name is None:
+        # 知らせの関数を通らない KeyboardInterrupt（Python の SIGINT の扱いなど）。このあとの知らせは無視する
+        name = e.args[0] if e.args and isinstance(e.args[0], str) else "SIGINT"
+        INTERRUPT["name"] = name
+    text = "呼び出しが、途中で止められました（%s）。" % show(name, 40)
+    if not CALL.get("pressed"):
+        text += "ボタンとキーは、押していません。"
+        if CALL.get("op") in CONNECTING:
+            text += "screenshot で、HMI の画面を確かめてください。"
+        else:
+            text += "必要なら、もう一度動かしてください。"
+    elif CALL.get("release_failed"):
+        text += ("押していたボタンとキーを離す知らせを、送れませんでした。HMI の画面で、ボタンが押されたままに"
+                 "なっていないかを確かめてください。")
+    else:
+        text += "押していたボタンとキーは、離してから切りました。screenshot で、HMI の画面を確かめてください。"
+    return Stop("interrupted", text)
 
 
 # ---- 結果と記録（設計書 3.4、7.2） ----
@@ -245,7 +388,11 @@ def failure_result(stop):
 
 
 def finish(result, code):
-    """記録の行と結果を、ロックの中で書く。終了コードを返す。"""
+    """記録の行と結果を、ロックの中で書く。終了コードを返す。
+
+    書き始めたら、止める知らせは無視する（設計書 3.9）。結果は、いつも1つだけ書く。
+    """
+    INTERRUPT["quiet"] = True
     with OUTPUT_LOCK:
         if CALL.get("finished"):
             return code
@@ -257,7 +404,7 @@ def finish(result, code):
                           "message": "実行のフォルダに書けませんでした（%s）。" % show(e, 300)}
                 code = EXIT_CODES["write_failed"]
         emit(result)
-        CALL["finished"] = True
+        CALL.update(finished=True, code=code)
     return code
 
 
@@ -272,6 +419,8 @@ def watchdog():
         result = {"ok": False, "error": "time_limit", "message": message}
         if CALL.get("run_dir"):
             try:
+                if CALL.get("before_frame"):
+                    note_before(*CALL["before_frame"])  # 最初の画面のあとなら、操作の前の画面の識別子も書く（設計書 7.2）
                 append_log(False, "time_limit", message)
                 result["seq"] = CALL["seq"]
             except Exception:
@@ -498,14 +647,29 @@ def config_invalid(where, fix):
     return Stop("config_invalid", "設定ファイル %s の書き方が違います（%s：%s）。" % (CONFIG_TEXT, where, fix))
 
 
+class Pairs(dict):
+    """JSON のオブジェクト。同じ項目が2つあれば、最初のものの名前を twice に入れる。"""
+    twice = None
+
+
 def unique_pairs(pairs):
-    """JSON のオブジェクトで、同じ項目が2つあれば誤りにする。"""
-    out = {}
+    """JSON の読み方に渡す関数。同じ項目に印を付ける。誤りにするのは、読み終えてから（場所が分かるため）。"""
+    out = Pairs()
     for key, value in pairs:
-        if key in out:
-            raise config_invalid(show(key, 40), "同じ項目が2つあります。1つにしてください")
+        if key in out and out.twice is None:
+            out.twice = key
         out[key] = value
     return out
+
+
+def no_twice(obj, where):
+    """obj に同じ項目が2つあれば、F4 にする。message に、targets.pump-hmi.port のような場所を書く（設計書 3.3）。
+
+    where は obj の場所（いちばん外なら空）。設定ファイルのオブジェクトは3段だけで、それより深い所は、型の誤りになる。
+    """
+    if obj.twice is not None:
+        raise config_invalid((where + "." if where else "") + show(obj.twice, 40),
+                             "同じ項目が2つあります。1つにしてください")
 
 
 def is_int(value):
@@ -535,12 +699,14 @@ def read_config():
         raise config_invalid("%d 行、%d 列" % (e.lineno, e.colno), "JSON の書き方が違います（%s）" % show(e.msg, 80))
     if not isinstance(config, dict):
         raise config_invalid("いちばん外", "{\"targets\": {...}} の形のオブジェクトにしてください")
+    no_twice(config, "")
     for key in config:
         if key != "targets":
             raise config_invalid(show(key, 40), "知らない項目です。いちばん外に書ける項目は targets だけです")
     targets = config.get("targets")
     if not isinstance(targets, dict) or not targets:
         raise config_invalid("targets", "接続先を1つ以上書いたオブジェクトにしてください")
+    no_twice(targets, "targets")
     checked = {}
     for name, target in targets.items():
         where = "targets.%s" % show(name, 40)
@@ -548,6 +714,7 @@ def read_config():
             raise config_invalid(where, "接続先の名前は、半角の英数字と -、_ だけで、1 から 40 文字にしてください")
         if not isinstance(target, dict):
             raise config_invalid(where, "host などを書いたオブジェクトにしてください")
+        no_twice(target, where)
         for key in target:
             if key not in ("host", "port", "password", "password_env", "press_ms"):
                 raise config_invalid("%s.%s" % (where, show(key, 40)),
@@ -587,7 +754,7 @@ def find_target(targets, name):
 
 
 def target_password(name, target):
-    """接続先のパスワードを返す。なければ None。環境変数がない、空なら F6。"""
+    """接続先のパスワードを返す。なければ None。環境変数がない、空、決まりに合わないなら F6（設計書 3.3）。"""
     if "password" in target:
         return target["password"]
     if "password_env" in target:
@@ -595,7 +762,8 @@ def target_password(name, target):
         value = os.environ.get(variable)
         if not value:
             raise Stop("password_env_missing", "接続先「%s」のパスワードを入れる環境変数 %s が%s。CLI を起動する前に、"
-                                               "その環境変数を設定してください。"
+                                               "その環境変数に、パスワード（半角の英数字と記号だけで、1 から 64 文字）を"
+                                               "設定してください。"
                        % (name, variable, "空です" if value == "" else "ありません"))
         if len(value) > 64 or any(not 0x20 <= ord(ch) <= 0x7E for ch in value):
             # 設定ファイルの password と同じ決まり（設計書 3.3）。値は、長さも中身も見せない
@@ -724,6 +892,7 @@ def fill(st, until=None):
 
     until が None なら、READ_TIMEOUT まで待つ。来なければ F22（NET_LIMIT が先なら F28）。
     until があれば、その時刻まで待ち、来なければ False を返す（誤りではない）。
+    1回の受け取りは、SLICE（0.1 秒）までしか待たず、そのたびに、外から止められていないかを見る（設計書 3.9）。
     """
     sock = st["sock"]
     begun = time.monotonic()
@@ -731,12 +900,13 @@ def fill(st, until=None):
     by_limit = until is None and limit <= begun + READ_TIMEOUT  # NET_LIMIT が先に来るか
     end = until if until is not None else min(begun + READ_TIMEOUT, limit)
     while True:
+        stop_if_asked()
         left = end - time.monotonic()
         if left <= 0:
             if until is not None:
                 return False
             raise time_limit() if by_limit else no_response()
-        sock.settimeout(left)
+        sock.settimeout(min(left, SLICE))
         try:
             chunk = sock.recv(CHUNK)
         except socket.timeout:
@@ -778,8 +948,13 @@ def next_kind(st, until=None):
     return kind
 
 
-def send(st, data):
-    """HMI に送る。"""
+def send(st, data, check=True):
+    """HMI に送る。check なら、外から止められていたとき、送らずに KeyboardInterrupt を出す（設計書 3.9）。
+
+    入力の知らせ（pointer、key_event）は、状態を変える前に確かめるので、check=False で送る。
+    """
+    if check:
+        stop_if_asked()
     sock = st["sock"]
     sock.settimeout(max(0.1, min(READ_TIMEOUT, net_end() - time.monotonic())))
     try:
@@ -816,6 +991,8 @@ def connect(target):
                                           " の通信を止めているかもしれません（README の「サンドボックス」）。HMI"
                                           " までのネットワークも確かめてください。" % where)
         raise Stop("connect_failed", "HMI（%s）につながりませんでした（%s）。%s" % (where, show(e, 200), check))
+    # ここから、close で切り終えるまで、止める知らせでは、その場で止まらない（設計書 3.9）
+    calm_begin()
     st = {"sock": sock, "buf": bytearray(), "first_done": False, "pressed": False, "pos": (0, 0), "key": None,
           "rects": 0}
     try:
@@ -829,50 +1006,71 @@ def connect(target):
 LIMIT_ERRORS = ("screen_too_large", "unsupported_pixel_format", "protocol_error", "unknown_message")
 
 
+def release(st, sock):
+    """押したままのボタンとキーを離す（設計書 4.5）。離す知らせを送ったかを返す。
+
+    送れなかったときは、先へ進み、そのことを CALL に残す（F35 の文で使う）。
+    """
+    released = False
+    try:
+        sock.settimeout(1.0)
+    except OSError:
+        pass
+    if st.get("pressed"):
+        x, y = st["pos"]
+        st["pressed"] = False
+        released = True
+        try:
+            sock.sendall(struct.pack(">BBHH", 5, 0, x, y))
+        except OSError:
+            CALL["release_failed"] = True
+    if st.get("key") is not None:
+        key, st["key"] = st["key"], None
+        released = True
+        try:
+            sock.sendall(struct.pack(">BBxxI", 4, 0, key))
+        except OSError:
+            CALL["release_failed"] = True
+    return released
+
+
 def close(st):
-    """押したままなら離してから、接続を切る（設計書 4.5）。離す送信の失敗は無視する。"""
+    """押したままなら離してから、接続を切る（設計書 4.1、4.5）。
+
+    connect で入った calm（設計書 3.9）は、切り終えてから出る。その間に止める知らせを受けていたら、
+    切り終えたあとで KeyboardInterrupt を出す。
+    """
     sock = st.get("sock")
     if sock is None:
         return
     st["sock"] = None
-    released = False
     try:
-        sock.settimeout(1.0)
-        if st.get("pressed"):
-            x, y = st["pos"]
-            st["pressed"] = False
-            released = True
-            sock.sendall(struct.pack(">BBHH", 5, 0, x, y))
-        if st.get("key") is not None:
-            key, st["key"] = st["key"], None
-            released = True
-            sock.sendall(struct.pack(">BBxxI", 4, 0, key))
-    except OSError:
-        pass
-    in_flight = sys.exc_info()[1]
-    limit_hit = isinstance(in_flight, Stop) and in_flight.error in LIMIT_ERRORS
-    try:
-        sock.shutdown(socket.SHUT_WR)
-        if limit_hit and not released:
-            # 上限を超えたデータのあとは、残りを読まずに切る（設計書 4.2）
-            return
-        # 送ったもの（離す入力など）を HMI が読み終えてから切れるよう、こちらの送信を閉じ、
-        # HMI が切るのを少しだけ（0.5 秒まで）待つ。届いたものは読み捨てる
-        end = time.monotonic() + 0.5
-        while True:
-            left = end - time.monotonic()
-            if left <= 0:
-                break
-            sock.settimeout(left)
-            if not sock.recv(CHUNK):
-                break
-    except OSError:
-        pass
+        released = release(st, sock)
+        in_flight = sys.exc_info()[1]
+        limit_hit = isinstance(in_flight, Stop) and in_flight.error in LIMIT_ERRORS
+        try:
+            sock.shutdown(socket.SHUT_WR)
+            if limit_hit and not released:
+                # 上限を超えたデータのあとは、残りを読まずに切る（設計書 4.2）
+                return
+            # 送ったもの（離す入力など）を HMI が読み終えてから切れるよう、こちらの送信を閉じ、
+            # HMI が切るのを少しだけ（0.5 秒まで）待つ。届いたものは読み捨てる
+            end = time.monotonic() + 0.5
+            while True:
+                left = end - time.monotonic()
+                if left <= 0:
+                    break
+                sock.settimeout(left)
+                if not sock.recv(CHUNK):
+                    break
+        except OSError:
+            pass
     finally:
         try:
             sock.close()
         except OSError:
             pass
+        calm_end()
 
 
 def read_reason(st):
@@ -1292,17 +1490,20 @@ def write_image(name, data):
     """画像を images/ に書く。あれば上書きしない（F31）。記録の images に足し、絶対の場所を返す。"""
     folder = os.path.join(CALL["run_dir"], "images")
     relative = "images/" + name
+    path = os.path.join(folder, name)
+    calm_begin()  # 書きかけのファイルを残さない（設計書 3.9）
     try:
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, name)
         with open(path, "xb") as f:
             f.write(data)
+        CALL["images"].append(relative)
     except FileExistsError:
         raise Stop("file_exists", "画像のファイル %s が、もうあります。上書きしないので、止めました。同じ実行のフォルダ"
                                   "で、2つの呼び出しを同時に動かしていないかを確かめてください。" % relative)
     except OSError as e:
         raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
-    CALL["images"].append(relative)
+    finally:
+        calm_end()
     return os.path.abspath(path)
 
 
@@ -1605,32 +1806,37 @@ def op_start(a):
             raise bad_procedure(a.procedure, e)
     base = os.path.join(os.getcwd(), RUNS)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "_" + a.name
+    # フォルダを作り、記録の行を書ける（CALL の run_dir が決まる）まで、止めずに進む。書きかけの写しも残さない（設計書 3.9）
+    calm_begin()
     try:
-        os.makedirs(base, exist_ok=True)
-        name = stamp
-        for suffix in range(2, 10000):
-            try:
-                os.mkdir(os.path.join(base, name))
-                break
-            except FileExistsError:
-                name = "%s-%d" % (stamp, suffix)
-        else:
-            raise FileExistsError(errno.EEXIST, "同じ名前のフォルダが多すぎます", name)
-    except OSError as e:
-        raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
-    run_dir = os.path.join(base, name)
-    run = RUNS + "/" + name
-    CALL.update(run_dir=run_dir, seq=1, target=a.target)
-    relative = None
-    try:
-        os.makedirs(os.path.join(run_dir, "images"), exist_ok=True)
-        if procedure is not None:
-            with open(os.path.join(run_dir, PROCEDURE_NAME), "xb") as f:
-                f.write(procedure)
-            CALL["args"]["procedure_sha256"] = sha256_hex(procedure)
-            relative = run + "/" + PROCEDURE_NAME
-    except OSError as e:
-        raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
+        try:
+            os.makedirs(base, exist_ok=True)
+            name = stamp
+            for suffix in range(2, 10000):
+                try:
+                    os.mkdir(os.path.join(base, name))
+                    break
+                except FileExistsError:
+                    name = "%s-%d" % (stamp, suffix)
+            else:
+                raise FileExistsError(errno.EEXIST, "同じ名前のフォルダが多すぎます", name)
+        except OSError as e:
+            raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
+        run_dir = os.path.join(base, name)
+        run = RUNS + "/" + name
+        CALL.update(run_dir=run_dir, seq=1, target=a.target)
+        relative = None
+        try:
+            os.makedirs(os.path.join(run_dir, "images"), exist_ok=True)
+            if procedure is not None:
+                with open(os.path.join(run_dir, PROCEDURE_NAME), "xb") as f:
+                    f.write(procedure)
+                CALL["args"]["procedure_sha256"] = sha256_hex(procedure)
+                relative = run + "/" + PROCEDURE_NAME
+        except OSError as e:
+            raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
+    finally:
+        calm_end()
     return {"ok": True, "message": "実行のフォルダを作りました。", "seq": 1, "run": run, "target": a.target,
             "procedure": relative, "test_name": title}
 
@@ -1649,18 +1855,29 @@ def op_screenshot(a, ctx):
 
 
 def pointer(st, x, y, mask):
+    """ポインターの知らせを送る（設計書 4.5）。
+
+    外から止められていたら、状態を変える前に、KeyboardInterrupt を出す（設計書 3.9）。確かめたあとに届いた知らせは、
+    calm の中なので、送り終えてから、次の hold で出る。こうして、離す位置（st["pos"]）と、押したかどうか
+    （CALL["pressed"]）が、HMI に送ったものと合う。
+    """
+    stop_if_asked()
     st["pos"] = (x, y)
     if mask:
-        st["pressed"] = True
-    send(st, struct.pack(">BBHH", 5, mask, x, y))
+        st["pressed"] = True  # 送る前に印を付ける。送る途中で失敗しても、close で離す
+        CALL["pressed"] = True
+    send(st, struct.pack(">BBHH", 5, mask, x, y), check=False)
     if not mask:
         st["pressed"] = False
 
 
 def key_event(st, keysym, down):
+    """キーの知らせを送る（設計書 4.5）。止められていたときの扱いは、pointer と同じ。"""
+    stop_if_asked()
     if down:
-        st["key"] = keysym
-    send(st, struct.pack(">BBxxI", 4, 1 if down else 0, keysym))
+        st["key"] = keysym  # 送る前に印を付ける。送る途中で失敗しても、close で離す
+        CALL["pressed"] = True
+    send(st, struct.pack(">BBxxI", 4, 1 if down else 0, keysym), check=False)
     if not down:
         st["key"] = None
 
@@ -1749,6 +1966,7 @@ def op_input(a, ctx):
             setup(st)
             first_frame(st)
             before_data = bytes(st["fb"])
+            CALL["before_frame"] = (st, before_data)  # 監視タイマーが止めるときも、before を書くため（設計書 7.2）
             if elapsed() + seconds + SETTLE_MAX > NET_LIMIT:
                 raise Stop("time_limit", "入力を送ると、1回の呼び出しの上限（%s 秒）に収まらないので、何も送って"
                                          "いません。" % num(TIME_LIMIT))
@@ -1757,14 +1975,15 @@ def op_input(a, ctx):
             after_data = bytes(st["fb"])
         finally:
             close(st)
-    except Exception:
+        n = width * height
+        before = to_rgb(before_data, st["pf"], n)
+        CALL["before"] = sha256_hex(before)
+        after = to_rgb(after_data, st["pf"], n)
+        shot = save_screen(after, width, height)
+    except BaseException:
+        # 最初の画面のあとで失敗したとき（外から止められたときも）、操作の前の画面の識別子を記録に残す（設計書 7.2）
         note_before(st, before_data)
         raise
-    n = width * height
-    before = to_rgb(before_data, st["pf"], n)
-    CALL["before"] = sha256_hex(before)
-    after = to_rgb(after_data, st["pf"], n)
-    shot = save_screen(after, width, height)
     changed = shot["screen"]["id"] != CALL["before"]
     box = changed_box(before, after, width, height, aw, ah) if changed else None
     message = INPUT_DONE[a.op] + ("画面が変わりました。" if changed else UNCHANGED_TEXT)
@@ -1822,18 +2041,20 @@ def op_wait(a, ctx):
             first_frame(st)
             t0 = time.monotonic()
             start_data = bytes(st["fb"])
+            CALL["before_frame"] = (st, start_data)  # 監視タイマーが止めるときも、before を書くため（設計書 7.2）
             met, stopped, cut = wait_loop(st, a, t0, region)
             end_data = bytes(st["fb"])
         finally:
             close(st)
-    except Exception:
+        n = width * height
+        before = to_rgb(start_data, st["pf"], n)
+        CALL["before"] = sha256_hex(before)
+        after = to_rgb(end_data, st["pf"], n)
+        shot = save_screen(after, width, height)
+    except BaseException:
+        # 最初の画面のあとで失敗したとき（外から止められたときも）、始めの画面の識別子を記録に残す（設計書 7.2）
         note_before(st, start_data)
         raise
-    n = width * height
-    before = to_rgb(start_data, st["pf"], n)
-    CALL["before"] = sha256_hex(before)
-    after = to_rgb(end_data, st["pf"], n)
-    shot = save_screen(after, width, height)
     changed = shot["screen"]["id"] != CALL["before"]
     box = changed_box(before, after, width, height, aw, ah) if changed else None
     fields = dict(shot)
@@ -1992,6 +2213,7 @@ def op_report(a, ctx):
     else:
         out.append("なし。")
     text = "\n".join(out) + "\n"
+    calm_begin()  # 書きかけの報告を残さない。残ると、作り直せない（F30。設計書 3.9）
     try:
         with open(path, "xb") as f:
             f.write(text.encode("utf-8"))
@@ -1999,6 +2221,8 @@ def op_report(a, ctx):
         raise Stop("report_exists", "報告 %s は、もうあります。上書きしません。" % REPORT_NAME)
     except OSError as e:
         raise Stop("write_failed", "実行のフォルダに書けませんでした（%s）。" % show(e, 300))
+    finally:
+        calm_end()
     return {"ok": True, "message": "報告のひな形を作りました。「見たこと」の列だけを埋めてください。「判定」の列は、人が"
                                    "書きます。", "seq": CALL["seq"], "report": os.path.abspath(path),
             "rows": len(rows), "operations": len(operations), "unmatched": len(unmatched)}
@@ -2029,28 +2253,32 @@ def dispatch(argv):
 
 
 def main(argv=None):
-    """スクリプトの入り口。結果を標準出力に書き、終了コードを返す（sys.exit は呼ばない）。"""
-    if argv is None:
-        argv = sys.argv[1:]
+    """スクリプトの入り口。結果を標準出力に書き、終了コードを返す（sys.exit は呼ばない）。
+
+    始めに、止める知らせに関数を付け、終わるときに、前の扱いに戻す（設計書 3.9。CLI から動かしたときは、戻さずに
+    無視にする。IGNORE_AFTER_MAIN）。KeyboardInterrupt は、どこで出ても、
+    押していたものを離して切ったあと（4.5 の finally）、F35 の結果にする。結果は、いつも1つだけ書く。
+    """
     CALL.clear()
-    CALL.update(began=time.monotonic(), time=now_text(), finished=False, run_dir=None, seq=None, target=None,
-                step=None, op=None, args={}, before=None, after=None, size=None, ai_size=None, images=[],
-                secret=None)
-    timer = threading.Timer(TIME_LIMIT, watchdog)
-    timer.daemon = True
-    timer.start()
+    saved = {}
+    timer = None
     try:
         try:
-            result, code = dispatch(list(argv)), 0
+            catch_signals(saved)
+            CALL.update(began=time.monotonic(), time=now_text(), finished=False, run_dir=None, seq=None, target=None,
+                        step=None, op=None, args={}, before=None, after=None, size=None, ai_size=None, images=[],
+                        secret=None, before_frame=None, pressed=False, release_failed=False)
+            timer = threading.Timer(TIME_LIMIT, watchdog)
+            timer.daemon = True
+            timer.start()
+            result, code = dispatch(list(sys.argv[1:] if argv is None else argv)), 0
         except Stop as stop:
             result, code = failure_result(stop), EXIT_CODES[stop.error]
-        except KeyboardInterrupt:
-            # Ctrl+C。途中の finally で、押していたものを離して切ってある（設計書 4.5）。記録の行と結果を書く（7.2）
-            stop = Stop("internal_error", "呼び出しが、途中で止められました（Ctrl+C）。"
-                                          "押していたボタンやキーは、離してから切っています。HMI の画面を撮って、"
-                                          "今の状態を確かめてください。")
-            result, code = failure_result(stop), EXIT_CODES["internal_error"]
+        except KeyboardInterrupt as e:
+            # 外から止められた。途中の finally で、押していたものを離して切ってある（設計書 3.9、4.5）
+            result, code = failure_result(interrupted(e)), EXIT_CODES["interrupted"]
         except Exception as e:
+            INTERRUPT["quiet"] = True  # F34 の結果を書き始めた。標準エラー出力に書きかけで、F35 に変わらないようにする
             text = redact(traceback.format_exc())[-2000:]
             try:
                 sys.stderr.write(text)
@@ -2061,9 +2289,22 @@ def main(argv=None):
                         % (type(e).__name__, show(redact(str(e)), 200)))
             result, code = failure_result(stop), EXIT_CODES["internal_error"]
         return finish(result, code)
+    except KeyboardInterrupt as e:
+        # 結果を決める途中か、書き始める直前に、最初の知らせを受けた。HMI とは、もう切ってある。
+        # 最初の知らせのあとの知らせは無視するので、ここで書く結果は、止められない
+        return finish(failure_result(interrupted(e)), EXIT_CODES["interrupted"])
     finally:
-        timer.cancel()
+        if timer is not None:
+            timer.cancel()
+        restore_signals(saved)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # main が終わるとき、止める知らせを無視にする。プロセスが終わるまでに届いた知らせで、終了コードが変わらない
+    IGNORE_AFTER_MAIN = True
+    try:
+        exit_code = main()
+    except KeyboardInterrupt:
+        # main が知らせの関数を付ける前に、Ctrl+C を受けた（Python の既定の扱い）。標準エラー出力には書かない
+        exit_code = CALL.get("code", EXIT_CODES["interrupted"])
+    sys.exit(exit_code)
