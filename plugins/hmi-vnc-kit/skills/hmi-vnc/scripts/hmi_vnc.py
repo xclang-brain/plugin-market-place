@@ -78,6 +78,7 @@ SCREEN_MAX = ((1920, 1080), (1080, 1920))  # 扱える画面の大きさ（横�
 STRING_LIMIT = 4096  # 名前と理由の文の長さ（バイト）
 RECT_LIMIT = 10000  # 1つの FramebufferUpdate の四角形の数
 AREA_TIMES = 4  # 1つの FramebufferUpdate の四角形の面積の合計の上限は、画面の面積のこの倍
+HEIGHT_TIMES = 256  # 1つの FramebufferUpdate の四角形の高さの合計の上限は、画面の高さのこの倍（幅か高さが 0 のものは数えない）
 CUT_TEXT_LIMIT = 1048576  # ServerCutText の長さ（バイト）
 COLOUR_MAP_LIMIT = 65536  # SetColourMapEntries の、最初の番号 + 色の数
 NAME_CHARS = 100  # HMI の名前を切る長さ（文字）
@@ -1016,7 +1017,7 @@ def connect(target):
     # ここから、close で切り終えるまで、止める知らせでは、その場で止まらない（設計書 3.9）
     calm_begin()
     st = {"sock": sock, "buf": bytearray(), "first_done": False, "pressed": False, "pos": (0, 0), "key": None,
-          "rects": 0, "asked": None, "due": None}
+          "rects": 0, "painted": 0, "asked": None, "due": None}
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except OSError:
@@ -1253,12 +1254,14 @@ def next_request(st, dirty):
 def paced(st, until):
     """次の知らせを待つ時刻を返す。送るのを待っている要求があり、その時刻になっていれば、ここで送る（設計書 4.6）。
 
-    待っている要求があれば、その時刻までしか待たない。待つ間も、受け取りの待ち（fill）が、外から止められて
-    いないか（設計書 3.9）を見る。その段を終える時刻は、呼び出し元が until に入れ、送る前に見ている。
+    待っている要求があれば、その時刻までしか待たない。REQUEST_GAP の待ちのたびに、ここと、受け取りの待ち（fill）で、
+    外から止められていないか（設計書 3.9）を見る。受け取ったバイトがバッファに残っていて、fill を通らないときも
+    止まれるよう、ここでも見る。その段を終える時刻（NET_LIMIT を含む）は、呼び出し元が until に入れ、送る前に見ている。
     """
     due = st["due"]
     if due is None:
         return until
+    stop_if_asked()
     if time.monotonic() >= due:
         ask_changes(st)
         return until
@@ -1308,7 +1311,7 @@ def read_update(st, region):
     width, height, bpp = st["W"], st["H"], st["bpp"]
     fb, covered = st["fb"], st["covered"]
     seen = (False, False)
-    area = 0
+    area = heights = 0
     for _ in range(count):
         # 四角形の頭ごとに、外から止められていないか（設計書 3.9）と、NET_LIMIT（3.7。知らせの途中なので F28）を見る。
         # 受け取ったバイトがバッファにあるうちは fill を通らないので、ここで見ないと、1つの知らせを読み終えるまで止まらない
@@ -1323,8 +1326,9 @@ def read_update(st, region):
         if area > AREA_TIMES * width * height:
             raise protocol_error("1つの知らせの四角形の面積の合計が、画面の面積の %d 倍を超えています" % AREA_TIMES)
         if w == 0 or h == 0:
-            # 画素のない四角形。Raw はデータがない。CopyRect は元の位置だけを読んで確かめる。画面は変わらないので、
-            # 行ごとに比べたり書いたりしない（幅 0、高さ 1080 の四角形で、行の数だけ空回りしないため）
+            # 画素のない四角形。数には入れるが、高さの合計には数えない（設計書 4.2）。Raw はデータがない。CopyRect は
+            # 元の位置だけを読んで確かめる。画面は変わらないので、行ごとに比べたり書いたりしない（幅 0、高さ 1080 の
+            # 四角形で、行の数だけ空回りしないため）
             if encoding == 1:
                 sx, sy = struct.unpack(">HH", read(st, 4))
                 if sx + w > width or sy + h > height:
@@ -1333,6 +1337,11 @@ def read_update(st, region):
                 raise protocol_error("四角形の送り方 %d は、頼んでいません（読めるのは Raw と CopyRect だけです）" % encoding)
             st["rects"] += 1
             continue
+        # 高さの合計も、四角形の頭を読むたびに足して確かめる。四角形は1行ずつ処理するので、面積の上限の中でも、
+        # 幅 1 で高さ H の四角形をたくさん送られると、行の数だけ時間がかかる（設計書 4.2）
+        heights += h
+        if heights > HEIGHT_TIMES * height:
+            raise protocol_error("1つの知らせの四角形の高さの合計が、画面の高さの %d 倍を超えています" % HEIGHT_TIMES)
         row = w * bpp
         ones = b"\x01" * w
         if encoding == 0:
@@ -1359,6 +1368,7 @@ def read_update(st, region):
         else:
             raise protocol_error("四角形の送り方 %d は、頼んでいません（読めるのは Raw と CopyRect だけです）" % encoding)
         st["rects"] += 1
+        st["painted"] += 1  # 画素と印を書いた四角形の数（first_frame が、印を数え直すかを決める）
     return seen
 
 
@@ -1407,8 +1417,13 @@ def first_frame(st, whole=True):
                 raise Stop("incomplete_frame", "画面の一部しか受け取れませんでした（受け取れたのは %d%%）。画像は保存して"
                                                "いません。もう一度試してください。" % part, covered=part)
             raise
+        painted = st["painted"]
         handle_message(st, kind, None)
-        if kind == 0 and ((covered.count(1) == full) if whole else covered[0]):
+        # 印は、画素のある四角形を書いたときしか変わらない。四角形が 0 の FramebufferUpdate や、幅か高さが 0 の
+        # 四角形だけのもののあとは、数え直さない（前に数えたときから変わらず、まだ全部ではない）。数え直しは
+        # 1920×1080 で 1 ms ほどかかる。空の知らせ（4 バイト）を続けて送られると、受け取りで待たず、四角形の頭も
+        # ないので、NET_LIMIT（設計書 3.7）と止める知らせ（3.9）を見ないまま、数え直しだけで長く止まらなくなる
+        if st["painted"] != painted and ((covered.count(1) == full) if whole else covered[0]):
             break
     st["first_done"] = True
 
@@ -2356,13 +2371,17 @@ def internal_error(e):
 
     この呼び出しで読んだパスワードの文字が、トレースバックか誤りの文のどこかにあれば、トレースバックを書かず、
     誤りの型の名前だけを書く。パスワードの所だけを伏せると、伏せた場所からパスワードが分かることがあるためである。
+    型の名前にもパスワードの文字があれば（パスワードが Error のときの RuntimeError など）、型の名前も書かない。
     """
     name = type(e).__name__
     text = traceback.format_exc()
     detail = str(e)
     message = "スクリプトの中で、思わぬ誤りが起きました（%s: %s）。標準エラー出力を見てください。" % (name, show(detail, 200))
-    if has_secret(text, detail, message):
+    if has_secret(text, detail, message, name):
         hidden = "パスワードの文字を含むので、詳しくは書きません"
+        if has_secret(name):
+            return (Stop("internal_error", "スクリプトの中で、思わぬ誤りが起きました（%s）。標準エラー出力を見てください。"
+                         % hidden), "（%s）\n" % hidden)
         return (Stop("internal_error", "スクリプトの中で、思わぬ誤りが起きました（%s。%s）。標準エラー出力を見てください。"
                      % (name, hidden)), "%s（%s）\n" % (name, hidden))
     return Stop("internal_error", message), text[-2000:]
