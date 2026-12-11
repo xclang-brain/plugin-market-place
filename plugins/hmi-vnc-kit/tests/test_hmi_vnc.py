@@ -372,6 +372,38 @@ class AOutputTests(unittest.TestCase):
             code, result = run_emu(emu, cwd, "wait", "change", "--timeout", "0.5", "--run", run_folder)
             self.assertEqual(code, 1, result)
 
+    def test_argument_forms(self):
+        """REQ-016、REQ-017：inf、nan、全角の数字、+、wait で使わない引数、引数の名前を途中まで書いた形は、どれも F1。
+
+        引数だけで分かる誤りなので、HMI につながず、操作の記録にも書かない（3.2、7.2）。
+        """
+        cases = [
+            ("longpress", "140", "140", "--seconds", "inf"),
+            ("longpress", "140", "140", "--seconds", "nan"),
+            ("tap", "１４０", "140"),  # 全角の数字
+            ("tap", "+140", "140"),
+            ("wait", "time", "--seconds", "1", "--timeout", "5"),
+            ("wait", "time", "--seconds", "1", "--still", "1"),
+            ("wait", "change", "--seconds", "1"),
+            ("wait", "still", "--seconds", "1"),
+            ("wait", "change", "--still", "1"),
+            ("longpress", "140", "140", "--sec", "1"),  # 引数の名前を途中まで書いた形
+        ]
+        with emu_work() as (emu, cwd, run_folder):
+            emu.wait_idle()
+            after_start = len(events_of(emu, "connect"))
+            for args in cases:
+                with self.subTest(args=" ".join(args)):
+                    connects = len(events_of(emu, "connect"))
+                    lines = len(read_log(cwd, run_folder))
+                    code, result = run_emu(emu, cwd, *args, "--run", run_folder)
+                    assert_failure(self, code, result, "F1")
+                    self.assertEqual(events_of(emu, "connect")[connects:], [])
+                    self.assertEqual(read_log(cwd, run_folder)[lines:], [])
+            # start のあとに connect がなく、操作の記録は start の1行のまま
+            self.assertEqual(events_of(emu, "connect")[after_start:], [])
+            self.assertEqual([line["op"] for line in read_log(cwd, run_folder)], ["start"])
+
     def test_failures_explain_what_to_check(self):
         """REQ-017：F1〜F35 のどれも、error の名前、終了コード、日本語の message と目印の言葉を返す。"""
         seen = set()
@@ -754,6 +786,7 @@ class AConfigTests(unittest.TestCase):
 
     def test_config_errors(self):
         """REQ-106、REQ-101：設定ファイル（.hmi-vnc/config.json）の誤りは、どこをどう直すかを返す（F3、F4、F5。終了コード 2）。"""
+        # (名前, 設定, 引数, 失敗, message にある言葉[, message にない言葉])
         cases = [
             ("なし", None, ("check",), "F3", []),
             ("JSON の誤り", '{"targets": {', ("check",), "F4", ["行"]),
@@ -764,12 +797,21 @@ class AConfigTests(unittest.TestCase):
             ("targets が空", {"targets": {}}, ("check",), "F4", ["targets"]),
             ("ない接続先", {"targets": {"emu": {"host": "127.0.0.1", "port": 5900, "password": PASSWORD}}},
              ("check", "--target", "nosuch"), "F5", ["emu"]),
+            # 同じ項目を2回。dict では書けないので、文字で書く。message に、その項目の場所を書く（3.3）
+            ("同じ項目を2回", '{"targets": {"emu": {"host": "127.0.0.1", "port": 5900, "port": 5901}}}', ("check",),
+             "F4", ["targets.emu.port"]),
+            # 同じ項目を2回と、最後の } がない。JSON の誤りを先に知らせるので、同じ項目のことは書かない（3.3）
+            ("同じ項目を2回と JSON の誤り", '{"targets": {"emu": {"host": "h", "host": "i"}}', ("check",), "F4", ["行"],
+             ["targets.emu.host"]),
         ]
-        for name, config, args, number, words in cases:
+        for name, config, args, number, words, *rest in cases:
+            absent = rest[0] if rest else []
             with self.subTest(case=name), workdir(config=config) as cwd:
                 code, result, _ = run(cwd, *args)
                 assert_failure(self, code, result, number, *words)
                 self.assertEqual(code, 2)
+                for word in absent:
+                    self.assertNotIn(word, result["message"], result)
 
     def test_only_configured_targets(self):
         """REQ-102：設定に書いた名前の接続先にだけつなぐ。ホストを引数で渡せない。"""
@@ -783,7 +825,7 @@ class AConfigTests(unittest.TestCase):
             self.assertEqual(events_of(emu, "connect"), [])
 
     def test_password_sources(self):
-        """REQ-103、REQ-603：パスワードは、設定、環境変数、なし。どこにもパスワードを書かない。"""
+        """REQ-103、REQ-603：パスワードは、設定、環境変数、なし。環境変数の値が決まりに合わなければ F6。どこにもパスワードを書かない。"""
         texts = []
         with emu_work() as (emu, cwd, run_folder):
             # (a) 設定ファイルのパスワード
@@ -809,6 +851,22 @@ class AConfigTests(unittest.TestCase):
                     self.assertEqual(len(events_of(emu, "connect")), connects)
                     self.assertEqual(read_log(other, other_run)[-1]["error"], "password_env_missing")
                 texts.append(stdout_text(result))
+                # (e) 65 文字、(f) ASCII でない文字。パスワードの決まり（1〜64 文字の ASCII の表示できる文字）に合わない。
+                # つながない。message に、値と長さを書かない（3.3）
+                for case, value in (("e", "a" * 65), ("f", "パスワード12")):
+                    connects = len(events_of(emu, "connect"))
+                    lines = len(read_log(other, other_run))
+                    code, result = run_emu(emu, other, "screenshot", "--run", other_run, env={"T_PW": value})
+                    with self.subTest(case=case):
+                        assert_failure(self, code, result, "F6", "T_PW")
+                        self.assertEqual(len(events_of(emu, "connect")), connects)
+                        # 最後の行は、前の F6 の行でもありうる。この呼び出しで1行増えたかも見る（F6 も記録する。7.2）
+                        log = read_log(other, other_run)
+                        self.assertEqual(len(log), lines + 1, "この呼び出しの行が、log.jsonl にありません")
+                        self.assertEqual(log[-1]["error"], "password_env_missing")
+                        self.assertNotIn(value, result["message"])
+                        self.assertNotIn("65", result["message"])
+                    texts.append(stdout_text(result))
                 texts.append((other / other_run / "log.jsonl").read_text(encoding="utf-8"))
         # (d) 認証なしのエミュレータと、パスワードのない設定
         with emu_work(password=None, auth=False) as (emu, cwd, run_folder):
@@ -1676,6 +1734,86 @@ class BOperationTest(BCase):
                     self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
                     self.assertIs(disconnects[-1]["pressed_at_close"], False)
                     self.assertEqual(emu.state()["jog"], "stopped")
+
+    def test_stop_message_says_what_was_done(self):
+        """REQ-017、REQ-405：F35 の文は、押したかどうかで変わる。main() は、終わるときに、止める知らせの扱いを戻す。"""
+        # 確かめるのは、この3つ（10.4）
+        names = [name for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)]
+        # 戻す後始末は、main() が付けるもの全部（Windows の SIGBREAK も。3.9）
+        cleanup = [name for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name)]
+
+        def handlers():
+            return {name: signal.getsignal(getattr(signal, name)) for name in cleanup}
+
+        def interrupted_longpress(cwd, run_folder, raise_at):
+            """hold を、raise_at 回目の呼び出しで KeyboardInterrupt を出すものに差し替えて、longpress 140 140。
+
+            (終了コード, 結果, hold を呼んだ回数, 動かす前の扱い, 動かした後の扱い) を返す。
+            KeyboardInterrupt が main() の外に出たときは、終了コードと結果を None にする。
+            """
+            calls = []
+
+            def interrupted_hold(seconds):
+                calls.append(seconds)
+                if len(calls) == raise_at:
+                    raise KeyboardInterrupt
+                time.sleep(seconds)
+
+            code, result = None, None
+            before = handlers()
+            timers = {t for t in threading.enumerate() if isinstance(t, threading.Timer)}
+            try:
+                code, result, _ = run_main(cwd, "longpress", 140, 140, "--run", run_folder,
+                                           patch={"hold": interrupted_hold})
+            except KeyboardInterrupt:
+                pass  # main() の外に出た。unittest の全体が止まらないよう、ここで受けて、呼んだ側で失敗にする
+            finally:
+                # 監視タイマー（3.7）が残っていれば、60 秒後にテストのプロセスを終えるので、止めておく
+                for thread in threading.enumerate():
+                    if isinstance(thread, threading.Timer) and thread not in timers:
+                        thread.cancel()
+                after = handlers()
+                # 扱いが戻っていなければ、ほかのテストに響かないよう、ここで戻す（戻っていたかは、呼んだ側で確かめる）。
+                # 前の扱いが Python の外で付けたもの（None）なら、戻せない
+                for name in cleanup:
+                    if after[name] is not before[name] and before[name] is not None:
+                        signal.signal(getattr(signal, name), before[name])
+            return code, result, len(calls), before, after
+
+        def assert_restored(case, before, after):
+            for name in names:
+                with self.subTest(case=case, signal=name):
+                    self.assertTrue(after[name] is before[name] or after[name] == before[name],
+                                    "%s の扱いが、動かす前と違います（前：%r、後：%r）" % (name, before[name], after[name]))
+
+        escaped = "KeyboardInterrupt が main() の外に出ました（3.9 では F35 の結果を返す）"
+        with emulator(screen="jog") as emu, workdir(emu_targets(emu)) as cwd:
+            run_folder = start_run(cwd)
+            # (a) 1回目の hold（押す前の 0.05 秒の待ち。4.5）で止められる。まだ何も押していない
+            code, result, calls, before, after = interrupted_longpress(cwd, run_folder, 1)
+            emu.wait_idle()
+            with self.subTest(case="a"):
+                if result is None:
+                    self.fail(escaped)
+                self.assertGreaterEqual(calls, 1, "hold が呼ばれていません")
+                self.assert_failure(code, result, "interrupted", "押していません", "screenshot")
+                self.assertEqual([e for e in events_of(emu, "pointer") if e["mask"] & 1], [])
+            assert_restored("a", before, after)
+            # (b) 2回目の hold（押したあとの待ち）で止められる。離してから切る
+            code, result, calls, before, after = interrupted_longpress(cwd, run_folder, 2)
+            emu.wait_idle()
+            with self.subTest(case="b"):
+                if result is None:
+                    self.fail(escaped)
+                self.assertGreaterEqual(calls, 2, "hold が2回呼ばれていません")
+                self.assert_failure(code, result, "interrupted", "離してから切りました")
+                client = last_client(emu)
+                pointers = events_of(emu, "pointer", client=client)
+                disconnects = events_of(emu, "disconnect", client=client)
+                self.assertTrue(pointers and disconnects)
+                self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
+                self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
+            assert_restored("b", before, after)
 
     def test_type_ascii_only(self):
         """REQ-406：入れられるのは ASCII の表示できる文字だけ。ほかの文字があれば、何も送らずに F25 にする。"""

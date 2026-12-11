@@ -87,9 +87,14 @@ def xvnc(folder, *options, password=True):
         args += ["-PasswordFile", str(passwd)]
     read_fd, write_fd = os.pipe()
     args += ["-displayfd", str(write_fd)]
-    process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                               pass_fds=(write_fd,))
-    os.close(write_fd)
+    try:
+        process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   pass_fds=(write_fd,))
+    except BaseException:
+        os.close(read_fd)  # 動かせなかったときも、パイプを残さない
+        raise
+    finally:
+        os.close(write_fd)
     lines = []
 
     def read_stderr():
@@ -117,6 +122,10 @@ def xvnc(folder, *options, password=True):
             process.wait(10)
         os.close(read_fd)
         reader.join(5)
+        # 標準エラー出力のパイプも閉じる（閉じないと ResourceWarning が出る）。読むスレッドが、まだ読んでいる
+        # ときは閉じない。読んでいる途中で閉じると、読み終えるまで待たされることがあるため
+        if not reader.is_alive():
+            process.stderr.close()
 
 
 @contextlib.contextmanager
