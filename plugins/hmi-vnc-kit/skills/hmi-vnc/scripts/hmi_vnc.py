@@ -40,6 +40,7 @@ READ_TIMEOUT = 10  # HMI からの返事を待つ上限（秒）
 SETTLE_MIN = 1.0  # 離してから、少なくともこれだけ待つ（秒）
 SETTLE_STILL = 0.5  # 画素が変わらない時間が、これだけ続けば落ち着いたとする（秒）
 SETTLE_MAX = 5.0  # 離してから、これだけ待っても落ち着かなければ、やめる（秒）
+REQUEST_GAP = 0.05  # 画素の変わらない答えのあと、次の要求を送るまでの、前の要求からの間（秒。待つ操作でも使う）
 
 # ---- 引数の範囲（設計書 3.2） ----
 SECONDS_MIN = 0.1  # 秒の数の下限
@@ -76,6 +77,7 @@ INPUT_OPS = ("tap", "longpress", "drag", "type", "key")  # HMI に入力を送�
 SCREEN_MAX = ((1920, 1080), (1080, 1920))  # 扱える画面の大きさ（横長、縦長）
 STRING_LIMIT = 4096  # 名前と理由の文の長さ（バイト）
 RECT_LIMIT = 10000  # 1つの FramebufferUpdate の四角形の数
+AREA_TIMES = 4  # 1つの FramebufferUpdate の四角形の面積の合計の上限は、画面の面積のこの倍
 CUT_TEXT_LIMIT = 1048576  # ServerCutText の長さ（バイト）
 COLOUR_MAP_LIMIT = 65536  # SetColourMapEntries の、最初の番号 + 色の数
 NAME_CHARS = 100  # HMI の名前を切る長さ（文字）
@@ -226,12 +228,26 @@ def number(text):
     return value
 
 
-def redact(text):
-    """思わぬ誤りの文に、パスワードが入っていれば伏せる（憲章 第32条）。"""
-    secret = CALL.get("secret")
-    if secret:
-        text = text.replace(secret, "***")
-    return text
+def keep_secret(value):
+    """この呼び出しで読んだパスワードを覚える。思わぬ誤りの文に、その文字があるかを見るため（設計書 3.6）。"""
+    secrets = CALL.setdefault("secrets", [])
+    if value and value not in secrets:
+        secrets.append(value)
+    return value
+
+
+def has_secret(*texts):
+    """この呼び出しで読んだパスワードの文字が、どれかの文にあるか（設計書 3.6）。
+
+    パスワードに \\ か ' か " があると、repr（KeyError の文、%r、bytes の表示）や JSON は、\\ を足して書く
+    （\\ は \\\\、' は \\'）。そのままでは見つからないので、両方から \\ を除いても比べる。伏せる場合が増えるだけである。
+    """
+    for secret in CALL.get("secrets") or ():
+        bare = secret.replace("\\", "") if any(ch in secret for ch in "\\'\"") else None
+        for text in texts:
+            if secret in text or (bare is not None and bare in text.replace("\\", "")):
+                return True
+    return False
 
 
 def sha256_hex(data):
@@ -733,6 +749,9 @@ def read_config():
         entry = {"host": host, "port": port, "press_ms": press_ms}
         if "password" in target:
             password = target["password"]
+            if isinstance(password, str):
+                # 設定ファイルから読んだパスワードは、どの接続先のものでも、どの操作でも覚える（設計書 3.6）
+                keep_secret(password)
             if not isinstance(password, str) or not 1 <= len(password) <= 64 or \
                     any(not 0x20 <= ord(ch) <= 0x7E for ch in password):
                 raise config_invalid(where + ".password", "半角の英数字と記号だけで、1 から 64 文字にしてください")
@@ -754,12 +773,15 @@ def find_target(targets, name):
 
 
 def target_password(name, target):
-    """接続先のパスワードを返す。なければ None。環境変数がない、空、決まりに合わないなら F6（設計書 3.3）。"""
+    """接続先のパスワードを返す。なければ None。環境変数がない、空、決まりに合わないなら F6（設計書 3.3）。
+
+    読んだパスワードは、HMI が認証を求めなくても、keep_secret で覚える（設計書 3.6）。
+    """
     if "password" in target:
-        return target["password"]
+        return keep_secret(target["password"])
     if "password_env" in target:
         variable = target["password_env"]
-        value = os.environ.get(variable)
+        value = keep_secret(os.environ.get(variable))
         if not value:
             raise Stop("password_env_missing", "接続先「%s」のパスワードを入れる環境変数 %s が%s。CLI を起動する前に、"
                                                "その環境変数に、パスワード（半角の英数字と記号だけで、1 から 64 文字）を"
@@ -994,7 +1016,7 @@ def connect(target):
     # ここから、close で切り終えるまで、止める知らせでは、その場で止まらない（設計書 3.9）
     calm_begin()
     st = {"sock": sock, "buf": bytearray(), "first_done": False, "pressed": False, "pos": (0, 0), "key": None,
-          "rects": 0}
+          "rects": 0, "asked": None, "due": None}
     try:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     except OSError:
@@ -1208,6 +1230,41 @@ def request(st, incremental, x=0, y=0, w=None, h=None):
     send(st, struct.pack(">BBHHHH", 3, 1 if incremental else 0, x, y, w, h))
 
 
+def ask_changes(st):
+    """画面全体の、変わった所を求める要求を送り、送った時刻を覚える（設計書 4.6）。出しておく要求は、いつも1つだけ。"""
+    request(st, True)
+    st["asked"] = time.monotonic()
+    st["due"] = None
+
+
+def next_request(st, dirty):
+    """FramebufferUpdate を読み終えたあと、次の要求を送る（設計書 4.6、4.7）。
+
+    バッファの画素が変わったなら（dirty）、すぐに送る。1つも変わらなかったなら（四角形が 0 のときも）、
+    前の要求から REQUEST_GAP たつまで送らない（その時刻を due に覚え、paced で送る）。
+    変わらない画面にすぐ答える HMI に、要求を休みなく送り続けないためである。
+    """
+    if dirty:
+        ask_changes(st)
+    else:
+        st["due"] = st["asked"] + REQUEST_GAP
+
+
+def paced(st, until):
+    """次の知らせを待つ時刻を返す。送るのを待っている要求があり、その時刻になっていれば、ここで送る（設計書 4.6）。
+
+    待っている要求があれば、その時刻までしか待たない。待つ間も、受け取りの待ち（fill）が、外から止められて
+    いないか（設計書 3.9）を見る。その段を終える時刻は、呼び出し元が until に入れ、送る前に見ている。
+    """
+    due = st["due"]
+    if due is None:
+        return until
+    if time.monotonic() >= due:
+        ask_changes(st)
+        return until
+    return min(until, due)
+
+
 def region_differs(st, x, y, w, h, region, new_segment):
     """四角形 (x, y, w, h) の新しい画素が、見る範囲の中で、今の画面のバッファと違うか。"""
     rx0, ry0, rx1, ry1 = region
@@ -1223,25 +1280,66 @@ def region_differs(st, x, y, w, h, region, new_segment):
     return False
 
 
+def compare_rect(st, x, y, w, h, region, new_segment, seen):
+    """四角形の新しい画素を、書く前に、今の画面のバッファと比べる（設計書 4.6、4.7）。
+
+    seen は、それまでの四角形の (見る範囲の画素が変わったか, バッファの画素が変わったか)。この四角形も入れた値を返す。
+    """
+    in_region, anywhere = seen
+    if in_region:
+        return seen
+    whole = (0, 0, st["W"], st["H"])
+    if not anywhere:
+        anywhere = region_differs(st, x, y, w, h, whole, new_segment)
+        if not anywhere:
+            return seen
+    in_region = anywhere if region == whole else region_differs(st, x, y, w, h, region, new_segment)
+    return in_region, anywhere
+
+
 def read_update(st, region):
-    """FramebufferUpdate を読み、画面のバッファに書く。見る範囲の画素が変わったかを返す。"""
+    """FramebufferUpdate を読み、画面のバッファに書く。
+
+    (見る範囲の画素が変わったか, バッファの画素が1つでも変わったか) を返す。region が None なら比べない。
+    """
     (count,) = struct.unpack(">xH", read(st, 3))
     if count > RECT_LIMIT:
         raise protocol_error("四角形の数 %d が、上限の %d を超えています" % (count, RECT_LIMIT))
     width, height, bpp = st["W"], st["H"], st["bpp"]
     fb, covered = st["fb"], st["covered"]
-    changed = False
+    seen = (False, False)
+    area = 0
     for _ in range(count):
+        # 四角形の頭ごとに、外から止められていないか（設計書 3.9）と、NET_LIMIT（3.7。知らせの途中なので F28）を見る。
+        # 受け取ったバイトがバッファにあるうちは fill を通らないので、ここで見ないと、1つの知らせを読み終えるまで止まらない
+        stop_if_asked()
+        if time.monotonic() >= net_end():
+            raise time_limit()
         x, y, w, h, encoding = struct.unpack(">HHHHi", read(st, 12))
         if x + w > width or y + h > height:
             raise protocol_error("四角形 (%d, %d, %d, %d) が、画面からはみ出しています" % (x, y, w, h))
+        # 面積の合計は、四角形の頭を読むたびに足して確かめる。CopyRect は、16 バイトで画面全体を写させられる（設計書 4.2）
+        area += w * h
+        if area > AREA_TIMES * width * height:
+            raise protocol_error("1つの知らせの四角形の面積の合計が、画面の面積の %d 倍を超えています" % AREA_TIMES)
+        if w == 0 or h == 0:
+            # 画素のない四角形。Raw はデータがない。CopyRect は元の位置だけを読んで確かめる。画面は変わらないので、
+            # 行ごとに比べたり書いたりしない（幅 0、高さ 1080 の四角形で、行の数だけ空回りしないため）
+            if encoding == 1:
+                sx, sy = struct.unpack(">HH", read(st, 4))
+                if sx + w > width or sy + h > height:
+                    raise protocol_error("CopyRect の元 (%d, %d, %d, %d) が、画面の外です" % (sx, sy, w, h))
+            elif encoding != 0:
+                raise protocol_error("四角形の送り方 %d は、頼んでいません（読めるのは Raw と CopyRect だけです）" % encoding)
+            st["rects"] += 1
+            continue
         row = w * bpp
         ones = b"\x01" * w
         if encoding == 0:
             data = memoryview(read(st, row * h))
-            if region is not None and not changed:
-                changed = region_differs(st, x, y, w, h, region,
-                                         lambda r, a, b: data[r * row + a * bpp:r * row + b * bpp])
+            if region is not None:
+                seen = compare_rect(st, x, y, w, h, region,
+                                    lambda r, a, b: data[r * row + a * bpp:r * row + b * bpp], seen)
             for r in range(h):
                 start = ((y + r) * width + x) * bpp
                 fb[start:start + row] = data[r * row:(r + 1) * row]
@@ -1252,8 +1350,8 @@ def read_update(st, region):
                 raise protocol_error("CopyRect の元 (%d, %d, %d, %d) が、画面の外です" % (sx, sy, w, h))
             rows = [bytes(fb[((sy + r) * width + sx) * bpp:((sy + r) * width + sx) * bpp + row]) for r in range(h)]
             marks = [bytes(covered[(sy + r) * width + sx:(sy + r) * width + sx + w]) for r in range(h)]
-            if region is not None and not changed:
-                changed = region_differs(st, x, y, w, h, region, lambda r, a, b: rows[r][a * bpp:b * bpp])
+            if region is not None:
+                seen = compare_rect(st, x, y, w, h, region, lambda r, a, b: rows[r][a * bpp:b * bpp], seen)
             for r in range(h):
                 start = ((y + r) * width + x) * bpp
                 fb[start:start + row] = rows[r]
@@ -1261,11 +1359,14 @@ def read_update(st, region):
         else:
             raise protocol_error("四角形の送り方 %d は、頼んでいません（読めるのは Raw と CopyRect だけです）" % encoding)
         st["rects"] += 1
-    return changed
+    return seen
 
 
 def handle_message(st, kind, region):
-    """HMI の知らせを1つ読み、扱う（設計書 4.2）。画面の画素が見る範囲で変わったかを返す。"""
+    """HMI の知らせを1つ読み、扱う（設計書 4.2）。
+
+    (見る範囲の画素が変わったか, バッファの画素が1つでも変わったか) を返す。FramebufferUpdate のほかは、どちらも偽。
+    """
     if kind == 0:
         return read_update(st, region)
     if kind == 1:
@@ -1274,16 +1375,16 @@ def handle_message(st, kind, region):
             raise protocol_error("カラーマップの番号 %d + 色の数 %d が、上限の %d を超えています"
                                  % (first, count, COLOUR_MAP_LIMIT))
         discard(st, count * 6)
-        return False
+        return False, False
     if kind == 2:
-        return False  # Bell：何もしない
+        return False, False  # Bell：何もしない
     if kind == 3:
         (length,) = struct.unpack(">3xI", read(st, 7))
         if length > CUT_TEXT_LIMIT:
             raise protocol_error("クリップボードの文字の長さ %d バイトが、上限の %d バイトを超えています"
                                  % (length, CUT_TEXT_LIMIT))
         discard(st, length)  # クリップボードの文字は、読んで捨てる。どこにも出さない
-        return False
+        return False, False
     raise Stop("unknown_message", "HMI から、知らない種類の知らせ（番号 %d）が来たので、接続を切りました。" % kind)
 
 
@@ -1315,7 +1416,7 @@ def first_frame(st, whole=True):
 def settle(st, released):
     """入力のあと、画面が落ち着くのを待つ（設計書 4.6）。落ち着いたかを返す。"""
     whole = (0, 0, st["W"], st["H"])
-    request(st, True)
+    ask_changes(st)
     last_change = released
     end = released + SETTLE_MAX
     while True:
@@ -1326,15 +1427,15 @@ def settle(st, released):
         if now >= limit:
             return False
         until = min(max(released + SETTLE_MIN, last_change + SETTLE_STILL), limit)
-        kind = next_kind(st, until)
+        kind = next_kind(st, paced(st, until))
         if kind is None:
             continue
         arrived = time.monotonic()
-        changed = handle_message(st, kind, whole)
+        changed, dirty = handle_message(st, kind, whole)
         if kind == 0:
             if changed:
                 last_change = arrived
-            request(st, True)
+            next_request(st, dirty)
 
 
 def connect_hmi(ctx):
@@ -1749,9 +1850,9 @@ def op_check(a):
     for name, target in targets.items():
         if "password" in target:
             source = {"from": "config"}
-            secret = target["password"]
+            secret = keep_secret(target["password"])
         elif "password_env" in target:
-            value = os.environ.get(target["password_env"])
+            value = keep_secret(os.environ.get(target["password_env"]))
             source = {"from": "env", "name": target["password_env"], "set": bool(value)}
             secret = value or None
         else:
@@ -1766,7 +1867,6 @@ def op_check(a):
         return result
     target = find_target(targets, a.target)
     password = target_password(a.target, target)
-    CALL["secret"] = password
     st = connect_hmi({"target": target, "target_name": a.target, "password": password})
     try:
         setup(st)
@@ -2000,7 +2100,7 @@ def wait_loop(st, a, t0, region):
     mode = a.mode
     stop_at = t0 + (a.seconds if mode == "time" else a.timeout)
     end = min(stop_at, net_end())
-    request(st, True)
+    ask_changes(st)
     last_change = t0
     while True:
         now = time.monotonic()
@@ -2011,17 +2111,17 @@ def wait_loop(st, a, t0, region):
         if now >= end:
             return False, now, end < stop_at
         until = min(last_change + a.still, end) if mode == "still" else end
-        kind = next_kind(st, until)
+        kind = next_kind(st, paced(st, until))
         if kind is None:
             continue
         arrived = time.monotonic()
-        changed = handle_message(st, kind, region)
+        changed, dirty = handle_message(st, kind, region)
         if kind == 0:
             if changed:
                 if mode == "change":
                     return True, arrived, False
                 last_change = arrived
-            request(st, True)
+            next_request(st, dirty)
 
 
 def op_wait(a, ctx):
@@ -2248,8 +2348,24 @@ def dispatch(argv):
         target = find_target(read_config(), ctx["target_name"])
         ctx["target"] = target
         ctx["password"] = target_password(ctx["target_name"], target)
-        CALL["secret"] = ctx["password"]
     return OPS[a.op](a, ctx)
+
+
+def internal_error(e):
+    """思わぬ誤り（F34）の失敗と、標準エラー出力に書く文を返す（設計書 3.6）。
+
+    この呼び出しで読んだパスワードの文字が、トレースバックか誤りの文のどこかにあれば、トレースバックを書かず、
+    誤りの型の名前だけを書く。パスワードの所だけを伏せると、伏せた場所からパスワードが分かることがあるためである。
+    """
+    name = type(e).__name__
+    text = traceback.format_exc()
+    detail = str(e)
+    message = "スクリプトの中で、思わぬ誤りが起きました（%s: %s）。標準エラー出力を見てください。" % (name, show(detail, 200))
+    if has_secret(text, detail, message):
+        hidden = "パスワードの文字を含むので、詳しくは書きません"
+        return (Stop("internal_error", "スクリプトの中で、思わぬ誤りが起きました（%s。%s）。標準エラー出力を見てください。"
+                     % (name, hidden)), "%s（%s）\n" % (name, hidden))
+    return Stop("internal_error", message), text[-2000:]
 
 
 def main(argv=None):
@@ -2267,7 +2383,7 @@ def main(argv=None):
             catch_signals(saved)
             CALL.update(began=time.monotonic(), time=now_text(), finished=False, run_dir=None, seq=None, target=None,
                         step=None, op=None, args={}, before=None, after=None, size=None, ai_size=None, images=[],
-                        secret=None, before_frame=None, pressed=False, release_failed=False)
+                        secrets=[], before_frame=None, pressed=False, release_failed=False)
             timer = threading.Timer(TIME_LIMIT, watchdog)
             timer.daemon = True
             timer.start()
@@ -2279,14 +2395,12 @@ def main(argv=None):
             result, code = failure_result(interrupted(e)), EXIT_CODES["interrupted"]
         except Exception as e:
             INTERRUPT["quiet"] = True  # F34 の結果を書き始めた。標準エラー出力に書きかけで、F35 に変わらないようにする
-            text = redact(traceback.format_exc())[-2000:]
+            stop, text = internal_error(e)
             try:
                 sys.stderr.write(text)
                 sys.stderr.flush()
             except Exception:
                 pass
-            stop = Stop("internal_error", "スクリプトの中で、思わぬ誤りが起きました（%s: %s）。標準エラー出力を見てください。"
-                        % (type(e).__name__, show(redact(str(e)), 200)))
             result, code = failure_result(stop), EXIT_CODES["internal_error"]
         return finish(result, code)
     except KeyboardInterrupt as e:
