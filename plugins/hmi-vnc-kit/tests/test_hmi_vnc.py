@@ -20,6 +20,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from helpers import (JAPANESE, PASSWORD, PF16, PF32, PLUGIN, SCRIPT, SKILL, VIEW
                      bell, check_output, copy_rect, decode_pixels, emu_targets, emulator, encode_pixels, events_of,
                      fb_update, frame, handshake, load_script, one_pixel, pixel_format, pointer_events, raw_rect,
                      read_log, read_png, rect_header, require_script, rfb_version, run, run_main, sha256, start_run, string_block, u8,
-                     u32, wait_event, workdir)
+                     u32, wait_event, wait_for, workdir)
 
 # ---- 設計書から写した値 ----
 
@@ -75,11 +76,12 @@ FAILURES = {
     "F32": ("connection_lost", 1, ["切れました"]),
     "F33": ("write_failed", 1, ["書けませんでした"]),
     "F34": ("internal_error", 1, ["標準エラー出力"]),
+    "F35": ("interrupted", 1, ["止められました"]),
 }
 
 # 3.1 の、スクリプトが読み込んでよいモジュール
-STANDARD_MODULES = {"argparse", "datetime", "errno", "hashlib", "json", "math", "os", "re", "socket", "struct", "sys",
-                    "threading", "time", "traceback", "unicodedata", "zlib"}
+STANDARD_MODULES = {"argparse", "datetime", "errno", "hashlib", "json", "math", "os", "re", "signal", "socket",
+                    "struct", "sys", "threading", "time", "traceback", "unicodedata", "zlib"}
 
 # 6章の、結果の項目の並び
 COMMON_KEYS = ["ok", "message", "seq", "step", "screen", "ai_view", "images"]
@@ -371,7 +373,7 @@ class AOutputTests(unittest.TestCase):
             self.assertEqual(code, 1, result)
 
     def test_failures_explain_what_to_check(self):
-        """REQ-017：F1〜F34 のどれも、error の名前、終了コード、日本語の message と目印の言葉を返す。"""
+        """REQ-017：F1〜F35 のどれも、error の名前、終了コード、日本語の message と目印の言葉を返す。"""
         seen = set()
 
         def check(number, code, result, *words, fields=()):
@@ -415,8 +417,10 @@ class AOutputTests(unittest.TestCase):
             (images / ("%04d_screen.png" % seq)).write_bytes(b"test")
             code, result = run_emu(emu, cwd, "screenshot", "--run", run_folder)
             check("F31", code, result)
-            # F8：`# ` の行がない試験手順書
-            (cwd / "bad.md").write_bytes(PROCEDURE.replace("# T-012", "T-012", 1))
+            # F8：`# ` の行がない試験手順書（PROCEDURE は bytes なので、置き換える文字も bytes で書く）
+            bad = PROCEDURE.replace(b"# T-012", b"T-012", 1)
+            self.assertFalse([line for line in bad.decode("utf-8").splitlines() if line.startswith("# ")], bad)
+            (cwd / "bad.md").write_bytes(bad)
             code, result = run_emu(emu, cwd, "start", "--target", "emu", "--name", "bad", "--procedure", "bad.md")
             check("F8", code, result)
             # F30：report を2回
@@ -468,6 +472,31 @@ class AOutputTests(unittest.TestCase):
                                        patch={"hold": failing_hold})
             emu.wait_idle()
             check("F34", code, result)
+
+        # F35：押している途中で、外から止められた（10.4 のとおり、hold が KeyboardInterrupt を出す。3.9）。
+        # 1回目の hold は押す前の 0.05 秒の待ち（4.5）なので、F34 と同じく2回目で出す
+        interrupted_calls = []
+
+        def interrupted_hold(seconds):
+            interrupted_calls.append(seconds)
+            if len(interrupted_calls) == 2:  # 押したあとの待ちで、外から止められる
+                raise KeyboardInterrupt
+            time.sleep(seconds)
+
+        with emu_work(screen="jog") as (emu, cwd, run_folder):
+            timers = {t for t in threading.enumerate() if isinstance(t, threading.Timer)}
+            try:
+                code, result, _ = main_run(cwd, "longpress", "140", "140", "--run", run_folder,
+                                           patch={"hold": interrupted_hold})
+            except KeyboardInterrupt:
+                # main() の外に出た。unittest の全体が止まらないよう、ここで受けて、F35 の失敗にする。
+                # main() が監視タイマー（3.7）を止めずに出ていれば、60 秒後にテストのプロセスを終えるので、止めておく
+                for thread in threading.enumerate():
+                    if isinstance(thread, threading.Timer) and thread not in timers:
+                        thread.cancel()
+                code, result = None, {"note": "KeyboardInterrupt が main() の外に出ました（3.9 では F35 の結果を返す）"}
+            emu.wait_idle()
+            check("F35", code, result)
 
     def _failures_with_config(self, check):
         with workdir() as cwd:
@@ -1574,6 +1603,79 @@ class BOperationTest(BCase):
             self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
             self.assertIs(disconnects[-1]["pressed_at_close"], False)
             self.assertEqual(emu.state()["jog"], "stopped")
+
+    def test_release_when_stopped_from_outside(self):
+        """REQ-405：長押しの途中で外から止められても（SIGTERM、SIGINT、SIGHUP。Windows では CTRL_BREAK）、離してから切り、F35 を返す。"""
+        if sys.platform == "win32":
+            signals = [("CTRL_BREAK_EVENT", signal.CTRL_BREAK_EVENT)]
+            options = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        else:
+            signals = [(name, getattr(signal, name)) for name in ("SIGTERM", "SIGINT", "SIGHUP")]
+            options = {}
+        for name, number in signals:
+            with self.subTest(signal=name), emulator(screen="jog") as emu, workdir(emu_targets(emu)) as cwd:
+                run_folder = start_run(cwd)
+                args = [sys.executable, str(SCRIPT), "longpress", "140", "140", "--seconds", "5", "--run", run_folder]
+                # 利用者の Ctrl+C は、SIGINT を無視していないプロセスに届く（3.9）。テストのプロセスが、SIGINT を
+                # 無視するように起動されたとき（シェルの背景のジョブなど）も、子は無視せずに始まるようにする。
+                # 無視は子に受け継がれるが、関数の扱いは、子では既定の扱いに戻る。替えるのは、子を起動するあいだだけ
+                sigint_ignored = name == "SIGINT" and signal.getsignal(signal.SIGINT) == signal.SIG_IGN
+                if sigint_ignored:
+                    signal.signal(signal.SIGINT, signal.default_int_handler)
+                try:
+                    process = subprocess.Popen(args, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                               stderr=subprocess.PIPE, **options)
+                finally:
+                    if sigint_ignored:
+                        signal.signal(signal.SIGINT, signal.SIG_IGN)
+                old_break = None  # Windows で、このテストのプロセスの SIGBREAK の扱いを替えたときの、前の扱い
+                try:
+                    # 押した（mask 1）ことが、エミュレータの記録に出てから、知らせを送る（10.1）
+                    def pressed_or_ended():
+                        return [e for e in events_of(emu, "pointer") if e["mask"] & 1] or process.poll() is not None
+
+                    wait_for(pressed_or_ended, timeout=30, what="エミュレータの記録に、押した pointer が出ること")
+                    ended_early = process.poll() is not None
+                    began = time.perf_counter()
+                    if not ended_early:
+                        if sys.platform == "win32":
+                            # 子がもう終わっていると、CTRL_BREAK が、このテストのプロセスにも届くことがある。
+                            # テストの全体が止まらないよう、終わるまで受けて捨てる。前の扱いが Python の外で
+                            # 付けたもの（None）なら、既定の扱いに戻す
+                            old_break = signal.signal(signal.SIGBREAK, lambda *args: None) or signal.SIG_DFL
+                        os.kill(process.pid, number)
+                    try:
+                        stdout, stderr = process.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        self.fail("知らせを送ってから 15 秒たっても、スクリプトが終わりません")
+                    elapsed = time.perf_counter() - began
+                finally:
+                    if process.poll() is None:  # 終わらないときは、テストが止まらないよう、強く止める
+                        process.kill()
+                        process.communicate()
+                    if old_break is not None:
+                        signal.signal(signal.SIGBREAK, old_break)
+                emu.wait_idle()
+                stderr = stderr.decode("utf-8", "replace")
+                self.assertFalse(ended_early, "知らせを送る前に、スクリプトが終わりました：%r\n%s" % (stdout[:500], stderr))
+                # 3 秒の確かめは、ほかと分ける。遅いだけのときも、ほかの結果が見えるようにする
+                with self.subTest(check="3 秒以内"):
+                    self.assertLessEqual(elapsed, 3, "知らせから終わるまで、%.2f 秒かかりました" % elapsed)
+                with self.subTest(check="結果と記録"):
+                    self.assertEqual(process.returncode, 1, "標準出力：%r\n標準エラー出力：%s" % (stdout[:500], stderr))
+                    result = check_output(stdout, stderr)  # run と同じく、ASCII の1行の JSON 1つか
+                    self.assert_failure(process.returncode, result, "interrupted")
+                    self.assertEqual(stderr, "", "外から止められたときは、標準エラー出力に何も書かない（3.6）")
+                    self.assertEqual(read_log(cwd, run_folder)[-1]["error"], "interrupted")
+                with self.subTest(check="離してから切る"):
+                    client = last_client(emu)
+                    pointers = events_of(emu, "pointer", client=client)
+                    disconnects = events_of(emu, "disconnect", client=client)
+                    self.assertTrue(pointers and disconnects)
+                    self.assertEqual(pointers[-1]["mask"], 0, "最後のポインターの知らせが、離したものではありません")
+                    self.assertLess(pointers[-1]["seq"], disconnects[-1]["seq"])
+                    self.assertIs(disconnects[-1]["pressed_at_close"], False)
+                    self.assertEqual(emu.state()["jog"], "stopped")
 
     def test_type_ascii_only(self):
         """REQ-406：入れられるのは ASCII の表示できる文字だけ。ほかの文字があれば、何も送らずに F25 にする。"""
