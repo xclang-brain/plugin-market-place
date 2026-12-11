@@ -359,7 +359,8 @@ HMI から受け取るのを待つ長さは、次のとおりである。どの�
 
 呼び出しは、終わる前に、外から止められることがある。利用者が Ctrl+C を押したとき（SIGINT。Windows でも同じ）、CLI がコマンドを止めたとき（Linux と macOS の SIGTERM）、端末を閉じたとき（SIGHUP）、Windows で CTRL_BREAK を受けたとき（SIGBREAK）である。
 
-- `main()` の始めに、SIGTERM、SIGHUP、SIGBREAK のうち、その OS にあるものに、Ctrl+C と同じ扱い（`KeyboardInterrupt` を出す）をする関数を付ける（`signal.signal`）。Ctrl+C は、Python がはじめから `KeyboardInterrupt` にする。
+- `main()` の始めに、SIGINT、SIGTERM、SIGHUP、SIGBREAK のうち、その OS にあるものに、`KeyboardInterrupt` を出す関数を付ける（`signal.signal`）。SIGINT にも付けるのは、親のプロセスが SIGINT を無視する設定で動かしたとき、その設定が受け継がれて、Ctrl+C が効かなくなるのを防ぐためである。
+- `hold(秒)` は、0.1 秒以下に分けて眠る。Windows の Python は、眠っている間に届いた知らせのうち、SIGINT でしか目を覚まさない。SIGBREAK は、眠り終えてから扱われる。分けて眠れば、押している間に止められても、0.1 秒ほどで離せる。
 - 止められたら、押しているボタンとキーを離してから切る（4.5 の `finally`）。そのあと、F35 の記録の行と結果を書く（3.7 のロックの中）。終了コードは 1 である。
 - 後始末を始めたら、2回目の知らせは無視する（後始末の途中で止まらないため）。
 - `main()` は、終わるときに、付ける前の扱いに戻す。テストは、同じプロセスで `main()` を呼ぶからである（10.2）。メインのスレッドでないときは、付けない（`signal.signal` は、メインのスレッドでしか使えない）。
@@ -457,7 +458,7 @@ ServerInit の画素の形式（M2.1）を、そのまま読む。
 
 ### 4.5 入力の送り方
 
-座標は、AI に見せた画像の座標を、5.2 の式で HMI の座標に直してから送る。押している間の待ちは、スクリプトの関数 `hold(秒)` で行う（10.2）。
+座標は、AI に見せた画像の座標を、5.2 の式で HMI の座標に直してから送る。押している間の待ちは、スクリプトの関数 `hold(秒)` で行う（10.2）。`hold` は、0.1 秒以下に分けて眠る（3.9）。
 
 | 操作 | 送るもの（1回の接続の中） |
 | --- | --- |
@@ -1203,7 +1204,7 @@ GOT が2台目をどう扱うか（断るか、前を切るか、理由の文を
 | `test_output_is_one_line_of_ascii_json` | REQ-015 | 既定のエミュレータと設定で、12 の操作を1回ずつ（check、start、screenshot、tap 400 300、longpress 400 300 --seconds 0.5、drag 400 300 410 300、type --text 1、key Tab、wait time --seconds 0.2、zoom 0 0 10 10、color 0 0、report。report のために start に `--procedure` を付ける）と、失敗1つ（start --target nosuch） | どれも、標準出力が ASCII だけの1行の JSON 1つで、`ok` と `message` がある。`message` を読むと日本語の文字がある。項目の並びが 6章の順である。標準エラー出力が空 |
 | `test_runs_from_the_shell` | REQ-015、REQ-012 | 名前に空白と日本語のある作業フォルダ（`作業 フォルダ`）。`uv run --no-project --no-config '<SCRIPT>' screenshot --run '<実行>'` を、ファイルに書いて、シェルで動かす。Linux では bash。Windows では、PowerShell 7（`pwsh`）、Windows PowerShell 5.1（`powershell`）、Git Bash。Git Bash は、`git` の場所から `bin\bash.exe` を探す（PATH の `bash` は、WSL のものでありうる）。PowerShell のファイル（.ps1）は、BOM 付きの UTF-8 で書く（Windows PowerShell 5.1 は、BOM のないファイルを、UTF-8 として読まない）。bash と Git Bash のファイルは、BOM なしの UTF-8 で、改行は `\n`。その PC にないシェルは飛ばし、飛ばしたことをテストの出力に書く | どのシェルでも、終了コード 0、JSON が読め、`images.original` を読むと `作業 フォルダ` を含み、そのファイルがある |
 | `test_exit_codes` | REQ-016 | screenshot（成功）。start --target nosuch。設定のパスワードを `wrongpw1` にした check --target emu。FakeServer が FramebufferUpdate の代わりに種類 150 を送る screenshot。wait change --timeout 0.5 | 順に 0、2、2、1、1 |
-| `test_failures_explain_what_to_check` | REQ-017 | 3.8 の F1〜F35 を、それぞれ起こす。起こし方は、10.4 のほかの行と同じである。ほかの行にないものは、次のとおり。F12：FakeServer が `HELLO WORLD\n` を送る。F32：FakeServer が、最初の画面を全部送り、tap の変わった所を求める要求を受けてから切る。F33：`run_main` で、モジュールの `open` を、`images` の中のファイルを開くときに `OSError(errno.ENOSPC, …)` を出すものに差し替えて、screenshot。F35：`run_main` で `hold` を、`KeyboardInterrupt` を出すものに差し替え、`screen="jog"` で longpress 140 140 | どれも `ok` が `false`、`error` が 3.8 の名前、終了コードが 3.8 のとおり、`message` に日本語と、3.8 の目印の言葉がある。F32 では、FakeServer が受け取ったポインターの知らせの最後が、ボタンを離したもの（mask 0）である |
+| `test_failures_explain_what_to_check` | REQ-017 | 3.8 の F1〜F35 を、それぞれ起こす。起こし方は、10.4 のほかの行と同じである。ほかの行にないものは、次のとおり。F12：FakeServer が `HELLO WORLD\n` を送る。F32：FakeServer が、最初の画面を全部送り、tap の変わった所を求める要求を受けてから切る。F33：`run_main` で、モジュールの `open` を、`images` の中のファイルを開くときに `OSError(errno.ENOSPC, …)` を出すものに差し替えて、screenshot。F35：`run_main` で `hold` を、2回目の呼び出しで `KeyboardInterrupt` を出すものに差し替え（1回目は、押す前の 0.05 秒の待ちである）、`screen="jog"` で longpress 140 140 | どれも `ok` が `false`、`error` が 3.8 の名前、終了コードが 3.8 のとおり、`message` に日本語と、3.8 の目印の言葉がある。F32 では、FakeServer が受け取ったポインターの知らせの最後が、ボタンを離したもの（mask 0）である |
 | `test_uses_only_the_standard_library` | REQ-014 | スクリプトを `ast` で読む | 読み込むモジュールが、3.1 の並びの中だけ |
 | `test_copied_skill_runs_with_uv_and_creates_nothing` | REQ-013、REQ-014 | `skills/hmi-vnc` だけを一時フォルダに写す。別の作業フォルダに、既定の設定と、`3.99` と書いた `.python-version` と、`pyproject.toml` を置く。環境変数 `UV_PYTHON` を外し、写したスクリプトを 3.1 の形で動かす（check --target emu、start、screenshot） | どれも成功。写したスキルのフォルダのファイルの一覧が変わらない。作業フォルダに増えたのは `hmi-vnc-runs/` だけ |
 | `test_one_skill_one_script` | REQ-018 | `skills/` と `skills/hmi-vnc/scripts/` を見る。存在しない操作 `click 1 1 --run x` | スキルのフォルダは `hmi-vnc` だけ。`scripts/` は `hmi_vnc.py` だけ。`click` は F1 |
