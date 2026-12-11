@@ -40,6 +40,7 @@ VNC サーバー、Python、CLI の版を上げたら、ここを確かめ直す
 | M17 | 事前調査の試作での確かめ（DES、エミュレータの試作と vncdotool） |
 | M18 | Claude Code の Read で、縦長の PNG を見る（目安） |
 | M19 | uv run が、止める知らせ（シグナル）を、子のプロセスに渡すか |
+| M20 | CI（GitHub Actions）の Windows と Linux での、全部のテスト |
 
 ## コマンドの書き方
 
@@ -689,6 +690,27 @@ M16 と同じ形の画像を、縦長の 819×1456 で作り、Claude Code（2.1
 - uv は、3つとも、子に渡した。子が知らせを受けて、ふつうに終わったので、uv の終了コードは 0 だった。
 - Windows の uv が CTRL_BREAK を子に渡すかと、2つの CLI が、コマンドを止めるときにどの知らせを送るかは、確かめていない（計測の計画）。
 
+## M20 CI（GitHub Actions）の Windows と Linux での、全部のテスト
+
+計測の計画の「CI の最初の実行」の行を、CI で確かめた（設計書の 10.6）。2026-12-11。
+
+| 項目 | Linux | Windows |
+| --- | --- | --- |
+| ランナー | `ubuntu-24.04`（イメージ 20261129.29.1） | `windows-latest`（イメージ windows-2025-vs2026 20261207.335.1） |
+| Python | 3.15.2（`actions/setup-python@v6`、`3.x`） | 3.15.2（同じ） |
+| uv | 0.13.14（`astral-sh/setup-uv@v6`） | 0.13.14 |
+| 結果（コミット 2ae4f3a、実行 48862123731） | 94 件、OK | 94 件、OK（飛ばしたもの 2） |
+
+- Windows で飛ばした2つは、設計書のとおりである。`make_font.py` のテスト（X11 のフォントがない）と、`test_script_against_tigervnc`（Windows には Xvnc がない。10.5）。
+- Windows での動き：ソケット、ファイルの場所、文字化けを含む、ほかの全部のテストが通った。`test_runs_from_the_shell`（bash、PowerShell、Git Bash のファイルから uv で動かす）と、`test_copied_skill_runs_with_uv_and_creates_nothing` も通った。
+- TigerVNC の Xvnc に、スクリプトのキーの知らせが届く：Linux で `test_script_against_tigervnc` が通った（xev の KeyPress の keysym 0x61）。
+- vncdotool 2.0.0 は、Windows でも、エミュレータにつながった（`test_vncdotool_against_emulator`）。
+- Windows の CTRL_BREAK（設計書の 3.9）。テスト（`test_release_when_stopped_from_outside`）は、スクリプトを `CREATE_NEW_PROCESS_GROUP` で動かし、押したのを見てから `CTRL_BREAK_EVENT` を送る。uv は通さない。
+  - 実装の前（コミット 83e4f23、実行 48847858730）：スクリプトは、終了コード 3221225786（0xC000013A、STATUS_CONTROL_C_EXIT）で終わり、標準出力は空、ポインターの知らせの最後は mask 1（押したまま）だった。「3 秒以内」の確かめは通った。CTRL_BREAK はスクリプトに届き、テストを動かすプロセスは終わらなかった。
+  - 実装のあと（2ae4f3a）：離してから切り、F35 を返した。
+- この CI の Python（3.15.2）と uv（0.13.14）は、この文書の始めの PC（3.13.18、0.11.32）より新しい。スクリプトは、どちらでも動いた。
+- Linux の `test_script_against_tigervnc` は、通ったが、`ResourceWarning: unclosed file` を出す。テストの道具（Xvnc を動かす所）が、標準エラー出力の管を閉じていないためである。スクリプトのものではない。
+
 ## まだ確かめていないこと（計測の計画）
 
 次のことは、確かめていない。いつ、どう確かめるかを決めておく。仕様書の 19章の「まだ確かめていないこと」は、この節で扱う。確かめたら、この文書に節を足す。
@@ -704,12 +726,9 @@ M16 と同じ形の画像を、縦長の 819×1456 で作り、Claude Code（2.1
 | GitHub Copilot CLI が、シェルのコマンドを何秒で止めるか | 0.1.0 を出す前。手で | Copilot CLI から `wait time --seconds 50` を動かし、結果の JSON が AI に届くかを見る。届かなければ、届く秒数を探し、SKILL.md と仕様書の扱いを利用者と決める |
 | 2つの CLI が、画像を縮めてから AI に渡すか | 0.1.0 を出す前。手で | M16 と同じ形の、格子と印のある画像（1456×819 と 800×480）を作り、Copilot CLI の view で開かせて、印の座標を答えさせる。正解の座標と比べる。Claude Code は M16 で確かめた（1つのモデル、1回） |
 | 2つの CLI が、縦長の画面の、AI に見せる画像（819×1456）を、縮めずに AI に渡すか。AI が文字と位置を読めるか（M18 は、設計書を直すエージェントが、自分で確かめただけである） | 0.1.0 を出す前。手で | M18 と同じ画像を、Claude Code の Read と、Copilot CLI の view で開かせて、印の座標と数字を答えさせる。正解と比べる。設計書の 10.7 の8番（エミュレータの 1080×1920）も、2つの CLI で動かす |
-| Windows での動き（ソケット、ファイルの場所、3つのシェルからの呼び出し、文字化け） | CI の最初の実行 | CI の Windows のジョブが、全部のテストを動かす（設計書の 10.6）。結果を、この文書に節として足す |
 | 利用者の Windows の PC での、実際の CLI からの動き | 0.1.0 を出す前。手で | 設計書の 10.7 の AI を動かす試験を、Windows の PC で、2つの CLI で動かす |
 | 環境変数のパスワードが、CLI を通してスクリプトに渡るか | 0.1.0 を出す前。手で。2つの CLI の両方で、Windows と Linux | 環境変数を設定してから CLI を起動し、AI に `check` を動かさせる。結果の `password.set` が `true` かを見る |
 | CLI のサンドボックスを有効にしたときの、つなぐときの誤り | 0.1.0 を出す前。手で | サンドボックスを有効にして `check --target 名前` を動かす。失敗が F11 になり、文が README の対処を指すかを見る |
-| TigerVNC の Xvnc に、スクリプトのキーの知らせが届くか（M7 は、ポインターだけを確かめた） | CI の最初の実行 | 設計書の 10.5 の `test_script_against_tigervnc` が、xev の KeyPress を見る |
-| vncdotool 2.0.0 が、Windows でエミュレータにつながるか | CI の最初の実行 | 設計書の 10.5 の `test_vncdotool_against_emulator` |
 | GitHub Copilot CLI での、プラグインの読み込みと、スキルの実行 | 0.1.0 を出す前。手で | `copilot plugin install` で入れ、スキルが一覧に出ることと、`check` が動くことを見る |
 | 全部を求める要求に、一部だけ答えて、次の要求を待つサーバーがあるか（Xvnc と x11vnc は、1つの知らせで全部を答えた。M4） | 実機が使えるとき | 実機での `screenshot` が成功するかを見る。いくつの知らせで答えても、スクリプトは読める（設計書の 4.4）。F23 が出たら、要求し直すことを、仕様書に足してから作る |
 | 8 ビットのトゥルーカラーを、元の形式として送るサーバー | 確かめる予定はない | 変換は、テストで確かめる（設計書の 10.4） |
