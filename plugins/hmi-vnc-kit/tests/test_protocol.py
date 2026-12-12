@@ -123,9 +123,13 @@ class ProtocolTests(unittest.TestCase):
                         ("send", u8(0) + u32(10000) + b"busy")]  # 3.8、方式の数 0、理由の文の長さ 10,000
         # SetColourMapEntries：最初の番号 65,535、色の数 2。頭（6 バイト）だけを送り、色の中身は送らない
         colour_map_head = b"\x01\x00" + u16(65535) + u16(2)
-        # 1920×1080 の画面で、画面全体の CopyRect（元 (0, 0)、先 (0, 0)）を 10,000。16 バイトで、画面全体を写させる
-        big_w, big_h, copies = 1920, 1080, 10000
-        whole_copies = fb_update(*[copy_rect(0, 0, big_w, big_h, 0, 0)] * copies)
+        # 1920×1080 の画面で、四角形の数の欄を 10,000 と書き、画面全体の CopyRect（元 (0, 0)、先 (0, 0)）を 5 つだけ送る。
+        # そのあとは何も送らず、切らない（手順の終わりで切らない FakeServer は、クライアントが切るまで受け続ける）。
+        # CopyRect は、16 バイトで、画面全体を写させる。5 つ目の頭で、面積の合計が画面の 4 倍を超える。
+        # 高さの合計は 5 × 1080 で、上限（256 × 1080）の中なので、高さの上限では止まらない。
+        # 面積の上限がなければ、スクリプトは 6 つ目を待って止まり、2 秒の内に F20 にならない（4.2）
+        big_w, big_h, copies_field, copies = 1920, 1080, 10000, 5
+        whole_copies = fb_update(*[copy_rect(0, 0, big_w, big_h, 0, 0)] * copies, count=copies_field)
         # 1920×1080 の画面で、1×1080 の CopyRect（元 (0, 0)、先 (0, 0)）を 300。数と面積は上限の中で、高さの合計だけが超える
         columns = 300
         column_copies = fb_update(*[copy_rect(0, 0, 1, big_h, 0, 0)] * columns)
@@ -143,8 +147,8 @@ class ProtocolTests(unittest.TestCase):
                                              ("send", fb_update(copy_rect(0, 0, 10, 10, 795, 0)))]),
             ("SetColourMapEntries の最初の番号 65,535、色の数 2", handshake() + [("until", 3),
                                                                      ("send", colour_map_head)]),
-            ("画面全体の CopyRect を 10,000", handshake(width=big_w, height=big_h) + [("until", 3),
-                                                                              ("send", whole_copies)]),
+            ("四角形の数 10,000 と書き、画面全体の CopyRect を 5 つだけ",
+             handshake(width=big_w, height=big_h) + [("until", 3), ("send", whole_copies)]),
             ("1×1080 の CopyRect を 300", handshake(width=big_w, height=big_h) + [("until", 3),
                                                                            ("send", column_copies)]),
         ]
@@ -156,11 +160,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertGreater(790 + 20, WIDTH)
         self.assertGreater(795 + 10, WIDTH)
         self.assertGreater(65535 + 2, COLOUR_MAP_MAX)
-        # 四角形の数は上限の中で、面積の合計が上限を超える（5 つ目の頭で、画面の 5 倍になる）。
-        # 高さの合計も上限（256 × 1080）を超える（257 個目の頭で）。このため、この場合だけでは、
-        # 面積の上限があることを確かめられない（面積の上限がなくても、高さの上限で F20 になる）
-        self.assertLessEqual(copies, RECTS_MAX)
+        # 四角形の数の欄（10,000）は上限の中。送る 5 つで、面積の合計が上限を超える（4 つまでは上限の中で、
+        # 5 つ目の頭で、画面の 5 倍になる）。高さの合計（5 × 1080）は上限（256 × 1080）の中なので、
+        # この場合の F20 は、面積の上限のためである
+        self.assertLessEqual(copies_field, RECTS_MAX)
+        self.assertLess(copies, copies_field)  # 欄に書いた数より少なく送るので、続きを待てば止まる
+        self.assertLessEqual((copies - 1) * big_w * big_h, AREA_TIMES * big_w * big_h)
         self.assertGreater(copies * big_w * big_h, AREA_TIMES * big_w * big_h)
+        self.assertLessEqual(copies * big_h, HEIGHT_TIMES * big_h)
         # 四角形の数と面積の合計は上限の中で、高さの合計だけが上限（256 × 1080）を超える
         self.assertLessEqual(columns, RECTS_MAX)
         self.assertLessEqual(columns * 1 * big_h, AREA_TIMES * big_w * big_h)
@@ -172,17 +179,21 @@ class ProtocolTests(unittest.TestCase):
                 self.assertLess(seconds, LIMIT_SECONDS, "%s：%.2f 秒かかりました（長さを信じて読み続けていないか）"
                                 % (name, seconds))
 
-        # 最後のもの：最初の画面の前に、1つの FramebufferUpdate で、幅 0、高さ 1080 の CopyRect（元 (0, 0)）を 5,000 と、
-        # 幅 0、高さ 1080 の Raw（画素のバイトはない）を 5,000 送り、そのあと、ふつうに画面全体を送る。
-        # 幅 0 の四角形は、数には入れる（合わせて 10,000 で、上限の中）が、高さの合計に数えず、画素の処理もしない（4.2）
-        zeros = 5000
-        zero_rects = [copy_rect(0, 0, 0, big_h, 0, 0)] * zeros + [rect_header(0, 0, 0, big_h, 0)] * zeros
-        big_rgb = (bytes(range(256)) * (big_w * big_h * 3 // 256 + 1))[:big_w * big_h * 3]
-        zero_steps = handshake(width=big_w, height=big_h) + [("until", 3),
-                                                             ("send", fb_update(*zero_rects)),
-                                                             ("send", frame(big_w, big_h, big_rgb))]
-        self.assertLessEqual(len(zero_rects), RECTS_MAX)
-        with self.subTest(case="幅 0、高さ 1080 の四角形を 10,000 のあと、画面全体"):
+        # 最後のもの：1080×1920 の画面（縦長）で、最初の画面の前に、1つの FramebufferUpdate で、幅 0、高さ 1920 の
+        # CopyRect（元 (0, 0)、先 (0, 0)）を 5,000 と、そのあとに幅 0、高さ 1920 の Raw（画素のバイトはない）を 5,000 送り、
+        # そのあと、ふつうに画面全体を送る。幅 0 の四角形は、数には入れる（合わせて 10,000 で、上限ちょうど）が、
+        # 高さの合計に数えず、画素の処理もしない（4.2）。縦長の画面にするのは、幅 0 の四角形を1行ずつ空回りする
+        # スクリプトが、1,920 万行（10,000 × 1920）で、はっきり遅くなるためである（10.4）
+        tall_w, tall_h, zeros = 1080, 1920, 5000
+        zero_rects = [copy_rect(0, 0, 0, tall_h, 0, 0)] * zeros + [rect_header(0, 0, 0, tall_h, 0)] * zeros
+        tall_rgb = (bytes(range(256)) * (tall_w * tall_h * 3 // 256 + 1))[:tall_w * tall_h * 3]
+        zero_steps = handshake(width=tall_w, height=tall_h) + [("until", 3),
+                                                               ("send", fb_update(*zero_rects)),
+                                                               ("send", frame(tall_w, tall_h, tall_rgb))]
+        self.assertEqual(len(zero_rects), RECTS_MAX)  # 数は上限ちょうど
+        # 幅 0 の四角形を高さの合計に数えれば、上限（256 × 1920）を超える。数えないので、超えない（4.2）
+        self.assertGreater(len(zero_rects) * tall_h, HEIGHT_TIMES * tall_h)
+        with self.subTest(case="1080×1920 の画面で、幅 0、高さ 1920 の四角形を 10,000 のあと、画面全体"):
             code, result, seconds, *_ = screenshot_with(zero_steps)
             self.assertEqual(code, 0, result)
             self.assertIs(result.get("ok"), True, result)

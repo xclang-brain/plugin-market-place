@@ -689,6 +689,7 @@ class AConnectionTests(unittest.TestCase):
         """REQ-020、REQ-405、REQ-603：通信の上限で F28 にする。押す前に見積もる。監視タイマーで 60 秒に止める。
 
         知らせを読んでいる途中で通信の上限に達したら、待つ操作でも F28 にし、画面を撮らない（3.7）。
+        四角形が 0 の FramebufferUpdate を続けて送られても、通信の上限で止まる（3.7、4.4）。
         """
         module = script_module()
         self.assertEqual(module.TIME_LIMIT, 60)
@@ -755,6 +756,22 @@ class AConnectionTests(unittest.TestCase):
             self.assertTrue(2.95 <= elapsed <= 5, elapsed)  # 下の端は 0.05 秒の幅を引いた（10.1）
             self.assertEqual(line["error"], "time_limit", line)
             self.assertEqual(line["images"], [], line)  # 画面を撮らない（3.7）
+        # (e) 四角形が 0 の FramebufferUpdate を続けて送られても、通信の上限で止まる（3.7、4.4）。偽のサーバー（3.8、
+        # 方式 1、1920×1080）は、全部を求める要求を受けたら、四角形が 0 の FramebufferUpdate（00 00 00 00）を
+        # 1,000,000 続けて（4 MB を1回で）送り、そのあとは何も送らず、切らない。
+        # スクリプトが、送っている途中で切っても、偽のサーバーの送る手順は、送れない誤り（OSError）で終わる
+        # （FakeServer は、それを error に入れて止まる）ので、テストは止まらない
+        empty = fb_update()
+        self.assertEqual(empty, b"\x00\x00\x00\x00")
+        empties = empty * 1_000_000
+        steps = handshake(version="3.8", security=1, width=1920, height=1080) + [("until", 3), ("send", empties)]
+        with fake_work(steps) as (fake, cwd, run_folder):
+            began = time.perf_counter()
+            code, result, _ = main_run(cwd, "screenshot", "--run", run_folder, patch={"NET_LIMIT": 3})
+            elapsed = time.perf_counter() - began
+        with self.subTest(case="e"):
+            assert_failure(self, code, result, "F28")
+            self.assertTrue(2.95 <= elapsed <= 5, elapsed)  # 下の端は 0.05 秒の幅を引いた（10.1）
 
 
 # ---- 設定ファイルと check ----
@@ -1801,32 +1818,41 @@ class BOperationTest(BCase):
             self.assertIn("RuntimeError", stderr)
             self.assertIn("詳しくは書きません", stderr)
 
-        # 3つ目から7つ目：誤りの文に、パスワードの、そのままの形かエスケープした形（repr、JSON）がある。
-        # 7つ目は、使わない接続先 b のパスワード（設定ファイルのどの接続先の password も隠す。3.6）
+        # 3つ目から7つ目と9つ目：誤りの文に、パスワードの、そのままの形かエスケープした形（repr、JSON）がある。
+        # 7つ目は、使わない接続先 b のパスワード（設定ファイルのどの接続先の password も隠す。3.6）。
+        # 9つ目は、JSON だけが " の前に \ を付ける形（repr の形とは違う）
         backslash = "ab\\cd123"  # ab\cd123（repr と JSON では、\ が \\ になる）
         quotes = "it's\"ok1"  # it's"ok1（repr では ' の前に、JSON では " の前に \ が付く）
         other = "zz9secret"
+        # 9つ目の誤りの文（JSON の形）には、そのままの形も repr の形もない
+        self.assertNotIn(quotes, json.dumps(quotes))
+        self.assertNotIn(repr(quotes), json.dumps(quotes))
         cases = [
-            # (名前, 設定の targets を作る関数, 隠すパスワード, hold が出す誤り, ほかに探す形)
-            ("3", lambda emu: emu_targets(emu, password=backslash), backslash, KeyError(backslash), []),
-            ("4", lambda emu: emu_targets(emu, password=backslash), backslash, RuntimeError("%r" % backslash), []),
+            # (名前, 設定の targets を作る関数, 隠すパスワード, hold が出す誤り)
+            ("3", lambda emu: emu_targets(emu, password=backslash), backslash, KeyError(backslash)),
+            ("4", lambda emu: emu_targets(emu, password=backslash), backslash, RuntimeError("%r" % backslash)),
             ("5", lambda emu: emu_targets(emu, password=backslash), backslash,
-             RuntimeError("%r" % backslash.encode("ascii")), [repr(backslash.encode("ascii"))]),
-            ("6", lambda emu: emu_targets(emu, password=quotes), quotes, KeyError(quotes), []),
+             RuntimeError("%r" % backslash.encode("ascii"))),
+            ("6", lambda emu: emu_targets(emu, password=quotes), quotes, KeyError(quotes)),
             ("7", lambda emu: {**emu_targets(emu, password=None), **emu_targets(emu, name="b", password=other)},
-             other, RuntimeError("x %s y" % other), []),
+             other, RuntimeError("x %s y" % other)),
+            ("9", lambda emu: emu_targets(emu, password=quotes), quotes, RuntimeError(json.dumps(quotes))),
         ]
-        for name, targets, password, error, extra in cases:
-            forms = [password, repr(password), json.dumps(password)] + extra
-            with self.subTest(case=name, forms=forms):
+        for name, targets, password, error in cases:
+            with self.subTest(case=name, password=password, error=repr(error)):
                 code, result, stderr, values = tap_without_auth(targets, error)
                 self.assert_failure(code, result, "internal_error", "詳しくは書きません")
                 self.assertIn("詳しくは書きません", stderr)
-                for form in forms:
-                    self.assertNotIn(form, result["message"])
-                    self.assertNotIn(form, stderr)
-                    for value in values:
-                        self.assertNotIn(form, value, "log.jsonl の値に、パスワードの形 %s があります" % form)
+                # 標準出力（JSON を読んだ message）、標準エラー出力、log.jsonl（JSON を読んだ値）のどの文にも、
+                # パスワードの文字そのものがない。また、どの文も、\ を除くと、\ を除いたパスワードを含まない
+                # （エスケープした形を、引用符のあるなしにかかわらず見つけるため。3.6）
+                bare = password.replace("\\", "")
+                texts = [("標準出力の message", result["message"]), ("標準エラー出力", stderr)] + \
+                        [("log.jsonl の値", value) for value in values]
+                for where, text in texts:
+                    self.assertNotIn(password, text, "%s に、パスワードの文字そのものがあります" % where)
+                    self.assertNotIn(bare, text.replace("\\", ""),
+                                     "%s に、\\ を除くと、\\ を除いたパスワードになる所があります" % where)
 
         # 8つ目：パスワードが Error。型の名前（RuntimeError）にもパスワードの文字があるので、型の名前も書かない（3.6）
         with self.subTest(case="8"):
