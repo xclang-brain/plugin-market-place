@@ -60,7 +60,6 @@ plugins/hmi-vnc-kit/
 ├── plugin.json                          GitHub Copilot CLI が読むマニフェスト
 ├── .claude-plugin/plugin.json           Claude Code が読むマニフェスト
 ├── README.md                            使い方の文書（これ1つ）
-├── LICENSE                              MIT License の本文
 ├── .gitignore                           __pycache__/ を Git に入れないための指定
 ├── docs/
 │   ├── constitution.md                  憲章
@@ -994,7 +993,7 @@ README の文面は、テストで確かめず、レビューで確かめる（R
 ### 8.5 マニフェストと登録
 
 - 2つのマニフェストを置く（REQ-011）。`plugin.json`（GitHub Copilot CLI。Agent Plugins 1.0.0 の形）と、`.claude-plugin/plugin.json`（Claude Code。`plugin.json` から `$schema` を除いたもの）である。
-- 項目は、`$schema`、`name`、`version`、`description`、`author`、`repository`、`license`、`keywords` の8つである。wireshark-analysis-kit と同じ形にする。スキルは、どちらの CLI も `skills/` から見つけるので、書かない。
+- 項目は、`$schema`、`name`、`version`、`description`、`keywords` の5つである。`author`、`repository`、`license` は書かない（利用者が、2026-12-12 に決めた）。ライセンスのファイル（LICENSE）も置かない。スキルは、どちらの CLI も `skills/` から見つけるので、書かない。
 - 2つの `marketplace.json` の `plugins` の最後に、同じ1件（`name`、`description`、`version`、`source`）を足す。`source` は `./plugins/hmi-vnc-kit` である。
 - リポジトリの README の「プラグインの一覧」の表の最後に1行を足し、Claude Code で使えるプラグインの文に hmi-vnc-kit を足す。
 - 版（0.1.0）は、2つのマニフェスト、2つの一覧、README の表、仕様書、設計書、スクリプトの `VERSION` で同じにする。テストで確かめる（`test_versions_match`）。
@@ -1348,7 +1347,7 @@ GOT が2台目をどう扱うか（断るか、前を切るか、理由の文を
 | --- | --- | --- |
 | `test_versions_match` | REQ-011 | 2つのマニフェスト、仕様書、設計書、2つの一覧、リポジトリの README の表、スクリプトの `VERSION` が、同じ版 |
 | `test_versions_match_inside_the_plugin` | REQ-011 | プラグインの中の5つ（仕様書、設計書、2つのマニフェスト、`VERSION`）が、同じ版 |
-| `test_manifests` | REQ-011、REQ-021 | 2つのマニフェストが、`$schema` のほかは同じで、8.5 の8つの項目だけを持つ。`name` がフォルダの名前。コマンド、フック、エージェント、設定、MCP サーバー、`pyproject.toml`、`uv.lock` のファイルやフォルダがない |
+| `test_manifests` | REQ-011、REQ-021 | 2つのマニフェストが、`$schema` のほかは同じで、8.5 の5つの項目だけを持つ。`name` がフォルダの名前。コマンド、フック、エージェント、設定、MCP サーバー、`pyproject.toml`、`uv.lock` のファイルやフォルダがない |
 | `test_references_exist_in_the_spec` | REQ-1103 | 設計書と、プラグインの中の Python のファイルに出てくる要件の番号が、どれも仕様書にある |
 | `test_every_requirement_is_traced` | REQ-1103 | 仕様書のどの要件も、設計書の「11. 要件の追跡」の章にある |
 | `test_every_requirement_has_a_test` | REQ-1103 | 仕様書の5章〜16章のどの要件の番号（REQ-011 から後ろ）も、`test_` で始まる Python のファイルのどれかにある。ただし、README だけの要件 REQ-902 は除く（REQ-1103 のただし書き。8.3） |
@@ -1428,7 +1427,7 @@ AI のふるまいは、スクリプトのテストでは確かめられない�
 | 段 | 誰が | 何を | 確かめ |
 | --- | --- | --- | --- |
 | 1 | テストを書くエージェント | `tests/` の全部（テスト、道具、エミュレータ、`font_k14.txt`、`make_font.py`、AI を動かす試験）。仕様書と設計書（この文書と実測の記録）だけを渡し、実装は渡さない。コミットの題は、リポジトリの形（「hmi-vnc-kit：テストを書いた（実装の前。失敗する状態）」など）にする | エミュレータのテスト（`test_emulator.py`）と、`test_vncdotool_against_emulator` が通る。スクリプトのテストは、スクリプトがないので失敗する。その結果を、利用者への作業の知らせに書く（REQ-004、憲章 第27条4項） |
-| 2 | 実装するエージェント | `skills/`、README、LICENSE、`.gitignore`、2つのマニフェスト、プラグインの外の4つのファイル。コミットの題は、リポジトリの形（「hmi-vnc-kit：スクリプトを実装した」など）にする | 全部のテストが通る。`git diff --name-only <段 1 の最後のコミット> HEAD -- plugins/hmi-vnc-kit/tests` の出力が空であることを確かめ、そのコマンドと結果を、利用者への作業の知らせに書く。空でなければ、段 2 を終えない |
+| 2 | 実装するエージェント | `skills/`、README、`.gitignore`、2つのマニフェスト、プラグインの外の4つのファイル。コミットの題は、リポジトリの形（「hmi-vnc-kit：スクリプトを実装した」など）にする | 全部のテストが通る。`git diff --name-only <段 1 の最後のコミット> HEAD -- plugins/hmi-vnc-kit/tests` の出力が空であることを確かめ、そのコマンドと結果を、利用者への作業の知らせに書く。空でなければ、段 2 を終えない |
 | 3 | 実装するエージェントが、テストが仕様書と合わないと考えたとき | 理由を添えて伝える。テストを書くエージェントが、仕様書と設計書に照らして直す（テストを直すだけのコミット）。仕様書を変える必要があるときは、利用者に尋ねる（憲章 第27条1項） | 段 2 の確かめのコマンドの「段 1 の最後のコミット」を、直したコミットに置き換える |
 
 - 段 1 と段 2 は、別のエージェント（別の会話）で行う。

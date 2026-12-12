@@ -26,7 +26,7 @@ CI = REPO / ".github" / "workflows" / "hmi-vnc-kit.yml"
 AI_CASES = TESTS / "ai" / "cases.md"
 TRACE = "## 11. 要件の追跡"
 # マニフェストに書く項目（設計書の 8.5）
-MANIFEST_ITEMS = ["$schema", "name", "version", "description", "author", "repository", "license", "keywords"]
+MANIFEST_ITEMS = ["$schema", "name", "version", "description", "keywords"]
 # プラグインに置かないものの名前（コマンド、フック、エージェント、設定、MCP サーバー。設計書の 2章）
 NOT_ALLOWED = ["commands", "hooks", "hooks.json", "agents", "settings.json", "settings.local.json", ".mcp.json",
                "mcp.json", "pyproject.toml", "uv.lock"]

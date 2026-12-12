@@ -724,6 +724,7 @@ claude plugin validate --strict .
 - 結果は `√ Validation passed` だった。
 - 知らせが1つあった（ICON_MISSING）。アイコンの画像がない、という知らせで、結果は変わらない。このリポジトリのほかのプラグインも、アイコンを持たない。
 - 根の `.claude-plugin/marketplace.json` と `.github/plugin/marketplace.json` は、JSON として読めた。
+- 2026-12-12、利用者の指示で、マニフェストから `author`、`repository`、`license` を消し、LICENSE のファイルも消した。そのあとは、`--strict` なしの `claude plugin validate .` が `√ Validation passed with warnings` になる。警告は、作者が書いていないこと（author）である。`--strict` は、警告を誤りとして扱うので通らない。プラグインのディレクトリ（公式の一覧）に出すときは、ライセンスがないこと（LICENSE_MISSING）でも断られる。
 
 ## まだ確かめていないこと（計測の計画）
 
