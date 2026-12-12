@@ -19,6 +19,12 @@
       "description": "Wireshark のキャプチャファイル（.pcap / .pcapng）を、AI が tshark で調べるプラグイン。通信の障害の切り分け、組み込み機器の通信デバッグ、独自のプロトコルの解析に使える",
       "version": "0.2.0",
       "source": "./plugins/wireshark-analysis-kit"
+    },
+    {
+      "name": "hmi-vnc-kit",
+      "description": "VNC サーバーの機能を持つ HMI（三菱電機の GOT2000、GOT3000 など）を、AI が VNC で操作するプラグイン。試験手順書による HMI の試験と報告づくり、自然な言葉での HMI の操作に使える",
+      "version": "0.1.0",
+      "source": "./plugins/hmi-vnc-kit"
     }
   ]
 }
